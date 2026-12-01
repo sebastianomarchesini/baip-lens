@@ -85,7 +85,8 @@ describe('project scan has no way out of the file system', () => {
     const files = (await Promise.all(GUARDED.map(sourceFiles))).flat();
     expect(files.length).toBeGreaterThan(14);
     // The lockfile parser, the lockfile step and the dependency rules are among them: also the
-    // rule that reads the answers of the lookup, and the two calculations it rests on.
+    // two rules that read the answers of the lookup, what they share, and the two calculations
+    // the first of them rests on.
     for (const guarded of [
       'collectors/project/lockfile.ts',
       'collectors/project/dependencies.ts',
@@ -93,6 +94,8 @@ describe('project scan has no way out of the file system', () => {
       'analyzers/dependencies/lockfileMissing.ts',
       'analyzers/dependencies/notChecked.ts',
       'analyzers/dependencies/knownCve.ts',
+      'analyzers/dependencies/deprecated.ts',
+      'analyzers/dependencies/lockedPackages.ts',
       'analyzers/dependencies/cvss.ts',
       'analyzers/dependencies/semver.ts',
       'project.ts',

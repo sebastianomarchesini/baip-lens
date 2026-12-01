@@ -86,9 +86,10 @@ describe('projectSnapshot with several projects', () => {
       },
     ]);
     const rules = snapshot.checks.slice(4);
-    // No lookup was handed in, so the rule that reads its answers is no check of this scan.
-    expect(rules).toHaveLength(PROJECT_ANALYZERS.length + DEPENDENCY_ANALYZERS.length - 1);
+    // No lookup was handed in, so the two rules that read its answers are no checks of this scan.
+    expect(rules).toHaveLength(PROJECT_ANALYZERS.length + DEPENDENCY_ANALYZERS.length - 2);
     expect(rules.map((check) => check.id)).not.toContain('rule.DEP_KNOWN_CVE');
+    expect(rules.map((check) => check.id)).not.toContain('rule.DEP_DEPRECATED');
     // A skipped app does not stop the rules on the apps that were read.
     expect(rules.every((check) => check.id.startsWith('rule.') && check.status === 'ran')).toBe(
       true,

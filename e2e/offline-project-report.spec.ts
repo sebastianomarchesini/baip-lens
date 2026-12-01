@@ -27,7 +27,7 @@ test('the project report works from disk with networking disabled', async ({ pag
 
   await page.getByRole('tab', { name: 'Findings' }).click();
   await expect(page).toHaveURL(/#\/findings$/);
-  await expect(page.getByRole('article')).toHaveCount(24);
+  await expect(page.getByRole('article')).toHaveCount(26);
   // A finding with a known line renders as file:line under the project name.
   await expect(
     page.locator('code.finding-location', { hasText: 'srv/services.cds:4' }),
@@ -48,6 +48,23 @@ test('the project report works from disk with networking disabled', async ({ pag
   await expect(
     vulnerable.locator('code.finding-location', { hasText: 'package-lock.json' }),
   ).toHaveCount(6);
+
+  // So have the deprecated packages. The message of the first one is text a stranger wrote:
+  // it is shown as it was stored, cleaned, and the address in it is not a link.
+  const deprecated = page.locator(
+    'ui5-panel[header-text="Deprecated dependency (2) · OWASP A03:2025"]',
+  );
+  await expect(deprecated).toBeAttached();
+  await expect(deprecated.getByRole('article')).toHaveCount(2);
+  await expect(
+    deprecated.locator('code.finding-location', { hasText: 'package-lock.json' }),
+  ).toHaveCount(2);
+  await expect(
+    deprecated.getByText(
+      'baip-fixture-legacy-http is no longer maintained, write to [e-mail] or see https://deprecations.example.org/legacy-http for a successor',
+    ),
+  ).toBeAttached();
+  await expect(deprecated.locator('ui5-link[href*="deprecations.example.org"]')).toHaveCount(0);
 
   await page.getByRole('tab', { name: 'Projects' }).click();
   await expect(page).toHaveURL(/#\/apps$/);

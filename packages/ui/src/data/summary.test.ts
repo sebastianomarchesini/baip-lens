@@ -100,8 +100,8 @@ describe('startHereSentences', () => {
     const s = startHereSentences(project);
     expect(s).toEqual([
       'The project acme-incidents was scanned on Sep 29, 2026.',
-      '24 findings need attention: 6 use a library with a known vulnerability; 3 pages load SAPUI5 from an external CDN without integrity protection; 2 seed data columns contain card numbers, IBANs or secrets.',
-      'Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on OSV.dev.',
+      '26 findings need attention: 6 use a library with a known vulnerability; 3 pages load SAPUI5 from an external CDN without integrity protection; 2 seed data columns contain card numbers, IBANs or secrets.',
+      'Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on OSV.dev and the npm registry.',
     ]);
   });
 
@@ -140,14 +140,25 @@ describe('startHereSentences', () => {
     const projectRules = project.rules.filter(
       (r) => r.roles.length === 0 && r.id !== 'APP_NO_RECENT_DEPLOY',
     );
-    // The thirteen project rules and the three dependency rules.
-    expect(projectRules).toHaveLength(16);
+    // The thirteen project rules and the four dependency rules.
+    expect(projectRules).toHaveLength(17);
     for (const rule of projectRules) {
       const finding = { ...project.findings[0]!, id: rule.id };
       const s = startHereSentences({ ...project, findings: [finding, finding] });
       // The fallback wording quotes the rule title; a phrase never does.
       expect(s[1]).not.toContain(`"${rule.title}"`);
     }
+  });
+
+  it('counts the deprecated packages, one per finding', () => {
+    const deprecated = project.findings.filter((f) => f.id === 'DEP_DEPRECATED');
+    expect(deprecated).toHaveLength(2);
+    expect(startHereSentences({ ...project, findings: deprecated })[1]).toBe(
+      '2 findings need attention: 2 npm packages are deprecated.',
+    );
+    expect(startHereSentences({ ...project, findings: deprecated.slice(0, 1) })[1]).toBe(
+      '1 finding needs attention: 1 npm package is deprecated.',
+    );
   });
 
   it('words the dependency rules as statements about the project, counted only across projects', () => {

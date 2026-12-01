@@ -45,6 +45,7 @@ const RULE_PHRASES: Record<string, (n: number) => string> = {
     `${count(n, 'seed data column')} ${contain(n)} card numbers, IBANs or secrets`,
   UI5_BOOTSTRAP_EXTERNAL: (n) =>
     `${count(n, 'page')} ${load(n)} SAPUI5 from an external CDN without integrity protection`,
+  DEP_DEPRECATED: (n) => `${count(n, 'npm package')} ${is(n)} deprecated`,
   DEP_LOCKFILE_MISSING: (n) =>
     `dependencies are declared but no npm lockfile could be read${inProjects(n)}`,
   DEP_NOT_CHECKED: (n) => `some packages of the npm lockfiles were not checked${inProjects(n)}`,
@@ -171,7 +172,7 @@ export function startHereSentences(data: ReportData): string[] {
     project
       ? data.options.dependencyCheck
         ? // The lookup of the npm packages is the one thing a project scan asks anybody else.
-          'Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on OSV.dev.'
+          'Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on OSV.dev and the npm registry.'
         : 'Nothing in your project was changed: this scan only read files in the project folder.'
       : 'Nothing in your account was changed: this scan only read information.',
   );

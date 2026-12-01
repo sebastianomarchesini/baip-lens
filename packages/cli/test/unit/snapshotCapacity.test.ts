@@ -17,6 +17,7 @@ import {
   MAX_SNAPSHOT_DEPTH,
   MAX_SNAPSHOT_ITEMS,
   MAX_SNAPSHOT_MEMBERS,
+  SnapshotTooLargeError,
   loadableSnapshotText,
   readSnapshot,
   snapshotExcess,
@@ -230,9 +231,9 @@ describe('the largest project record the collector can write', () => {
  * it). The lookup on the npm registry stores at most 20,000 deprecated
  * versions, as far as they take 8 MiB (`MAX_DEPRECATION_TABLE_BYTES`). A
  * project scan at those limits, on top of the 20,000 packages its lockfiles
- * may keep, must load again. The findings a rule raises from the tables come
- * on top; the scan checks the whole result before it writes it
- * (`loadableSnapshotText`).
+ * may keep, must load again. The findings the two rules raise from the
+ * tables come on top, one of each rule for every package; the scan checks
+ * the whole result before it writes it (`loadableSnapshotText`).
  */
 describe('a project snapshot with the tables of the lookup at their limits', () => {
   const PACKAGES = 20_000;
@@ -311,7 +312,10 @@ describe('a project snapshot with the tables of the lookup at their limits', () 
   const tableBytes = (found: Tables): number =>
     rawListBytes(found.advisories) + rawListBytes(found.vulnerablePackages);
 
-  function atTheLimits(found: Tables): Record<string, unknown> {
+  function atTheLimits(
+    found: Tables,
+    lockfiles: string[] = ['package-lock.json'],
+  ): Record<string, unknown> {
     const sample = readFixture('sample-project-snapshot.json');
     const raw = sample.raw as Record<string, unknown> & { projects: Record<string, unknown>[] };
     const dependencies = raw.projects[0]?.dependencies as Record<string, unknown>;
@@ -324,7 +328,7 @@ describe('a project snapshot with the tables of the lookup at their limits', () 
           version: '1.0.0',
           direct: false,
           scope: 'prod',
-          lockfiles: ['package-lock.json'],
+          lockfiles,
         })),
       },
     };
@@ -375,8 +379,9 @@ describe('a project snapshot with the tables of the lookup at their limits', () 
 
   /**
    * The whole result of such a scan: the tables, and on top of them the
-   * finding the rule raises for every package, checked and written as
-   * `baip-lens project` does it, and read back.
+   * findings the two rules raise for every package (`DEP_KNOWN_CVE` from the
+   * tables of OSV.dev, `DEP_DEPRECATED` from the table of the registry),
+   * checked and written as `baip-lens project` does it, and read back.
    */
   async function writtenAndReadBack(found: Tables) {
     const scanned = reanalyze(SnapshotSchema.parse(atTheLimits(found)));
@@ -388,21 +393,29 @@ describe('a project snapshot with the tables of the lookup at their limits', () 
     await writeFile(path, text);
     const snapshot = await readSnapshot(path);
     const vulnerable = snapshot.findings.filter((finding) => finding.id === 'DEP_KNOWN_CVE');
-    return { bytes: Buffer.byteLength(text, 'utf8'), text, snapshot, vulnerable };
+    const deprecated = snapshot.findings.filter((finding) => finding.id === 'DEP_DEPRECATED');
+    return { bytes: Buffer.byteLength(text, 'utf8'), text, snapshot, vulnerable, deprecated };
   }
 
-  it('loads again with a finding for every one of 20,000 vulnerable packages', async () => {
-    const { bytes, text, snapshot, vulnerable } = await writtenAndReadBack(tables(6));
+  it('loads again with two findings for every one of 20,000 packages, each vulnerable and deprecated', async () => {
+    const { bytes, text, snapshot, vulnerable, deprecated } = await writtenAndReadBack(tables(6));
     expect(vulnerable).toHaveLength(PACKAGES);
     expect(vulnerable.at(-1)?.evidence).toMatchObject({ advisoryCount: 6, lockfileCount: 1 });
     expect(snapshot.raw.vulnerablePackages).toHaveLength(PACKAGES);
-    // The table of the registry at its limit is in the same file.
+    // The table of the registry at its limit is in the same file, with a finding for every row.
     expect(snapshot.raw.deprecations).toHaveLength(PACKAGES);
-    // The findings are the larger part: with them the file takes about half of what it may.
-    expect(bytes).toBeGreaterThan(MAX_SNAPSHOT_BYTES / 4);
-    expect(bytes).toBeLessThan(0.6 * MAX_SNAPSHOT_BYTES);
+    expect(deprecated).toHaveLength(PACKAGES);
+    expect(deprecated.at(-1)?.evidence).toMatchObject({ lockfileCount: 1, latest: '2.0.0' });
+    expect(deprecated.at(-1)?.evidence.message).toHaveLength(200);
+    expect(snapshot.findings.length).toBeGreaterThanOrEqual(2 * PACKAGES);
+    // The findings are the larger part: with them the file takes three quarters of the bytes it
+    // may have (measured: 96.5 MiB of 128, of which the 20,000 findings about deprecation take
+    // 25), and 93.5 % of the keys and values (3,922,035 of 4,194,304; a finding about a
+    // deprecation has 54 of them). The keys and values are the limit such a scan meets first.
+    expect(bytes).toBeGreaterThan(MAX_SNAPSHOT_BYTES / 2);
+    expect(bytes).toBeLessThan(0.8 * MAX_SNAPSHOT_BYTES);
     expect(
-      jsonShapeExcess(Buffer.from(text), itemLimit(0.75 * MAX_SNAPSHOT_ITEMS)),
+      jsonShapeExcess(Buffer.from(text), itemLimit(0.95 * MAX_SNAPSHOT_ITEMS)),
     ).toBeUndefined();
   }, 120_000);
 
@@ -412,7 +425,7 @@ describe('a project snapshot with the tables of the lookup at their limits', () 
     expect(tableBytes(found)).toBeLessThanOrEqual(MAX_TABLE_BYTES);
     expect(tableBytes(tablesOfLargeFindings(9))).toBeGreaterThan(MAX_TABLE_BYTES);
 
-    const { bytes, snapshot, vulnerable } = await writtenAndReadBack(found);
+    const { bytes, text, snapshot, vulnerable, deprecated } = await writtenAndReadBack(found);
     expect(vulnerable).toHaveLength(PACKAGES);
     expect(snapshot.raw.deprecations).toHaveLength(PACKAGES);
     expect(vulnerable.at(-1)?.evidence).toMatchObject({
@@ -422,7 +435,43 @@ describe('a project snapshot with the tables of the lookup at their limits', () 
     });
     // Eight ids, ten other ids of 100 characters and a summary of 200 in each finding.
     expect(vulnerable.at(-1)?.evidence.aliases).toHaveLength(10);
-    expect(bytes).toBeGreaterThan(0.6 * MAX_SNAPSHOT_BYTES);
+    // And for every package the finding about its deprecation, with a message of 200 characters.
+    expect(deprecated).toHaveLength(PACKAGES);
+    expect(deprecated.at(-1)?.evidence.message).toHaveLength(200);
+    // At the limits, and under them: measured 126.0 MiB of 128, and 4,182,283 of the 4,194,304
+    // keys and values a snapshot may hold (99.7 %). There is no room left here: a result beyond
+    // this one (the same packages pinned by several lockfiles each, or one more key in a
+    // finding of either rule) is what the check before writing refuses.
+    expect(bytes).toBeGreaterThan(0.9 * MAX_SNAPSHOT_BYTES);
     expect(bytes).toBeLessThan(MAX_SNAPSHOT_BYTES);
+    const written = Buffer.from(text);
+    expect(jsonShapeExcess(written, itemLimit(MAX_SNAPSHOT_ITEMS))).toBeUndefined();
+    expect(jsonShapeExcess(written, itemLimit(0.99 * MAX_SNAPSHOT_ITEMS))).toBe('items');
+  }, 120_000);
+
+  it('is refused before anything is written once such a result goes beyond the limits', () => {
+    // The same packages, each pinned by two lockfiles: one more path in every package record and
+    // in every finding of the two rules. That is 60,000 keys and values more than a snapshot
+    // may hold, and a little more than its bytes.
+    const beyond = atTheLimits(tablesOfLargeFindings(8), [
+      'package-lock.json',
+      'srv/package-lock.json',
+    ]);
+    const scanned = reanalyze(SnapshotSchema.parse(beyond));
+    expect(scanned.findings.filter((finding) => finding.id === 'DEP_DEPRECATED')).toHaveLength(
+      PACKAGES,
+    );
+    let refused: unknown;
+    try {
+      loadableSnapshotText(scanned, 'unused');
+    } catch (error) {
+      refused = error;
+    }
+    // Not written and not cut: the scan ends with exit code 2 and names the first limit passed.
+    expect(refused).toBeInstanceOf(SnapshotTooLargeError);
+    expect((refused as SnapshotTooLargeError).excess).toBe('bytes');
+    const text = Buffer.from(JSON.stringify(scanned, null, 2));
+    expect(text.length).toBeLessThan(1.02 * MAX_SNAPSHOT_BYTES);
+    expect(jsonShapeExcess(text, itemLimit(MAX_SNAPSHOT_ITEMS))).toBe('items');
   }, 120_000);
 });

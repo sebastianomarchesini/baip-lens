@@ -6,6 +6,7 @@ import type * as HtmlReporter from '../../src/reporters/html.js';
 import { type CliIo, EXIT, main } from '../../src/main.js';
 import type { Snapshot } from '../../src/model/snapshot.js';
 import {
+  ACME_DEPRECATED,
   ACME_DEPRECATIONS,
   ACME_KNOWN_CVE,
   ACME_NO_FIX,
@@ -169,17 +170,46 @@ const skipped = (r: Run) => r.snapshot.checks.filter((item) => item.status === '
 /** The skipped checks of the scan itself; a rule that needs one of them is skipped with it. */
 const skippedCollectors = (r: Run) => skipped(r).filter((item) => item.id.startsWith('collect.'));
 
-/** Whatever else is skipped is a rule that reads the answers of the lookup, and says so. */
+/** The rules that read the answers of a lookup, each with the check of the source it needs. */
+const RULE_SOURCES: Record<string, string> = {
+  'rule.DEP_KNOWN_CVE': 'collect.osv',
+  'rule.DEP_DEPRECATED': 'collect.npm-deprecations',
+};
+
+/**
+ * Whatever else is skipped is a rule that reads the answers of a lookup that
+ * did not run, and says which one it needs; a rule whose source answered is
+ * not among them.
+ */
 function expectOnlyRulesOfTheLookupSkipped(r: Run): void {
-  for (const item of skipped(r).filter((other) => !other.id.startsWith('collect.'))) {
+  const down = new Set(skippedCollectors(r).map((item) => item.id));
+  const rules = skipped(r).filter((other) => !other.id.startsWith('collect.'));
+  for (const item of rules) {
+    expect(Object.keys(RULE_SOURCES), item.id).toContain(item.id);
     expect(item).toMatchObject({
       reasonCode: 'dependency_skipped',
-      reason: 'needs collect.osv, which did not run',
+      reason: `needs ${RULE_SOURCES[item.id]}, which did not run`,
     });
-    expect(item.id, item.id).toMatch(/^rule\.DEP_/);
   }
+  expect(rules.map((item) => RULE_SOURCES[item.id]).sort()).toEqual(
+    Object.values(RULE_SOURCES)
+      .filter((source) => down.has(source))
+      .sort(),
+  );
 }
 const findingIds = (r: Run): string[] => r.snapshot.findings.map((finding) => finding.id);
+
+/** A control character other than a tab or a line end, or a mark that turns the reading direction. */
+function hasHiddenCharacter(text: string): boolean {
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+    if (code === 0x200e || code === 0x200f) return true;
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
+  }
+  return false;
+}
 
 describe('baip-lens project --path and the lookup on OSV.dev', () => {
   let fixture: MaterializedFixture;
@@ -979,12 +1009,15 @@ describe('baip-lens project --path and the findings about vulnerable packages', 
       reasonCode: 'dependency_skipped',
       reason: 'needs collect.osv, which did not run',
     });
-    // The two lookups, and the rule that reads the answers of the first.
+    // The two lookups, and the two rules that each read the answers of one of them.
     expect(off.out).toMatch(
-      /^Scanned project acme-incidents: 18 finding\(s\) .*3 check\(s\) skipped/,
+      /^Scanned project acme-incidents: 18 finding\(s\) .*4 check\(s\) skipped/,
     );
     expect(off.out).toContain(
       '  skipped rule.DEP_KNOWN_CVE: needs collect.osv, which did not run\n',
+    );
+    expect(off.out).toContain(
+      '  skipped rule.DEP_DEPRECATED: needs collect.npm-deprecations, which did not run\n',
     );
   });
 
@@ -1448,6 +1481,465 @@ describe('baip-lens project --path and the lookup on the npm registry', () => {
 });
 
 /*
+ * The rule that reads the answers of the registry, end to end: the scripted
+ * registry of the sample data (test/support/dependencyScript.ts) deprecates a
+ * direct dependency whose latest version is deprecated too, and an old line
+ * of a package that only development needs; a third version it does not
+ * know. The message of the first holds an address of a person, a credential
+ * in a link, an escape sequence and a direction mark, and every document
+ * names the people behind the package, as the real ones do.
+ */
+describe('baip-lens project --path and the findings about deprecated packages', () => {
+  const NPM_DEPRECATE = 'https://docs.npmjs.com/cli/v11/commands/npm-deprecate';
+  const OWASP_A03 = 'https://owasp.org/Top10/2025/A03_2025-Software_Supply_Chain_Failures/';
+  const ACME = { guid: 'project:acme-incidents', name: 'acme-incidents', space: 'project' };
+  /** What is left of the message of the first package once it is cleaned. */
+  const CLEANED =
+    'baip-fixture-legacy-http is no longer maintained, write to [e-mail] or see ' +
+    'https://deprecations.example.org/legacy-http for a successor';
+  const BOTH = { osv: ACME_OSV_SCRIPT, registry: ACME_REGISTRY_SCRIPT };
+  const REPORTS = [
+    'baip-lens-report.json',
+    'baip-lens-findings.csv',
+    'baip-lens-apps.csv',
+    'baip-lens-report.sarif',
+    'baip-lens-report.html',
+  ];
+
+  interface ReportJson {
+    findings: Snapshot['findings'];
+    checks: Snapshot['checks'];
+    apps: Snapshot['apps'];
+    summary: { findings: number; findingsBySeverity: Record<string, number> };
+    rules: { id: string; title: string; owasp: string[]; helpUri: string }[];
+  }
+  interface SarifResult {
+    ruleId: string;
+    level: string;
+    message: { text: string };
+    locations: { physicalLocation: { artifactLocation: { uri: string; uriBaseId?: string } } }[];
+    properties: {
+      'security-severity': string;
+      evidence: { subject: string; message: string };
+    };
+  }
+  interface SarifLog {
+    runs: { tool: { driver: { rules: { id: string }[] } }; results: SarifResult[] }[];
+  }
+
+  let fixture: MaterializedFixture;
+  let r: Run;
+  let report: ReportJson;
+
+  beforeAll(async () => {
+    fixture = await materializeFixture('acme-incidents');
+    r = await scan(fixture.root, dependencyFetch(BOTH));
+    report = JSON.parse(r.files['baip-lens-report.json'] ?? '{}') as ReportJson;
+  });
+  afterAll(() => fixture.cleanup());
+
+  const deprecated = (findings: Snapshot['findings']) =>
+    findings.filter((finding) => finding.id === 'DEP_DEPRECATED');
+  const facts = (findings: Snapshot['findings']) =>
+    deprecated(findings).map((f) => [
+      f.severity,
+      f.evidence.subject,
+      f.evidence.latest,
+      f.evidence.latestDeprecated,
+    ]);
+
+  it('reports each deprecated package version of the lockfile once: medium for the direct dependency that was given up, else low', () => {
+    expect(r.code, r.err).toBe(EXIT.ok);
+    expect(check(r, 'collect.npm-deprecations')?.status).toBe('ran');
+    expect(check(r, 'rule.DEP_DEPRECATED')).toEqual({
+      id: 'rule.DEP_DEPRECATED',
+      title: 'Deprecated dependency',
+      roles: [],
+      status: 'ran',
+    });
+    expect(skipped(r)).toEqual([]);
+    expect(facts(r.snapshot.findings)).toEqual(ACME_DEPRECATED);
+    // Among the findings of the files and of the other source, in report order.
+    expect(r.snapshot.findings.map((f) => [f.id, f.severity, f.evidence.subject])).toEqual([
+      ['CAP_MOCKED_AUTH_IN_PROD', 'critical', 'requires.auth'],
+      ['CAP_SERVICE_NO_RESTRICTION', 'critical', 'AdminService'],
+      ['DEP_KNOWN_CVE', 'critical', '@baip-fixture/odata@3.1.0'],
+      ['DEP_KNOWN_CVE', 'critical', 'baip-fixture-queue@5.0.2'],
+      ['DEP_KNOWN_CVE', 'high', 'baip-fixture-merge@4.17.20'],
+      ['SEED_DATA_SENSITIVE', 'high', 'db/data/acme.incidents-Customers.csv#6'],
+      ['SEED_DATA_SENSITIVE', 'high', 'test/data/POISON-headerless.csv#2'],
+      ['APPROUTER_CSRF_DISABLED', 'medium', '^/odata/(.*)$'],
+      ['APPROUTER_ROUTE_NO_AUTH', 'medium', '^/public/(.*)$'],
+      ['CAP_AUDITLOG_MISSING', 'medium', 'requires.audit-log'],
+      ['CAP_AUDITLOG_NOT_BOUND', 'medium', 'auditlog'],
+      ['CAP_PERSONAL_DATA_UNANNOTATED', 'medium', 'Customers'],
+      ['CAP_PERSONAL_DATA_UNANNOTATED', 'medium', 'Addresses'],
+      ['CAP_ROLE_NOT_IN_XSUAA', 'medium', 'auditor'],
+      ['DEP_DEPRECATED', 'medium', 'baip-fixture-legacy-http@1.9.3'],
+      ['DEP_KNOWN_CVE', 'medium', 'baip-fixture-merge@3.10.1'],
+      ['DEP_KNOWN_CVE', 'medium', 'baip-fixture-watcher@2.3.3'],
+      ['DEPLOY_ARTIFACT_IN_REPO', 'medium', 'mta_archives/acme-incidents_1.0.0.mtar'],
+      ['UI5_BOOTSTRAP_EXTERNAL', 'medium', 'app/incidents/webapp/index.html'],
+      ['CAP_MOCKED_USER_PASSWORD', 'low', 'requires.auth.users'],
+      ['DEP_DEPRECATED', 'low', 'baip-fixture-mkdir@0.5.1'],
+      ['DEP_KNOWN_CVE', 'low', 'baip-fixture-mkdir@0.5.1'],
+      ['UI5_BOOTSTRAP_EXTERNAL', 'low', 'app/incidents/webapp/test/flpSandbox.html'],
+      ['UI5_BOOTSTRAP_EXTERNAL', 'low', 'app/launchpage.html'],
+      ['XSUAA_SCOPE_UNUSED', 'low', '$XSAPPNAME.unused'],
+      ['DEP_NOT_CHECKED', 'info', 'dependencies'],
+    ]);
+    expect(r.err).toContain(
+      'registry.npmjs.org: 2 of 9 package(s) are deprecated, 1 unknown to the registry\n',
+    );
+    expect(r.out).toMatch(
+      /^Scanned project acme-incidents: 26 finding\(s\) \(4 critical, 3 high, 12 medium, 6 low, 1 info\)\.\n/,
+    );
+  });
+
+  it('says of a package what the registry says: the message cleaned, the latest version, and which lockfile pins it', () => {
+    const [legacy, mkdir] = deprecated(r.snapshot.findings);
+    // A direct dependency whose latest version is deprecated as well: there is nothing to move to.
+    expect(legacy).toEqual({
+      id: 'DEP_DEPRECATED',
+      severity: 'medium',
+      title: 'Deprecated dependency',
+      app: { ...ACME, org: 'local' },
+      evidence: {
+        subject: 'baip-fixture-legacy-http@1.9.3',
+        package: 'baip-fixture-legacy-http',
+        version: '1.9.3',
+        direct: true,
+        scope: 'prod',
+        message: CLEANED,
+        latest: '2.0.1',
+        latestDeprecated: true,
+        lockfiles: ['package-lock.json'],
+        lockfileCount: 1,
+        impact: 'minor',
+        easeOfAttack: 'advanced',
+      },
+      remediation:
+        'The package was given up as a whole: replace it (`message` often names a successor). ' +
+        'For a transitive package, upgrade or replace the direct dependency that requires it: ' +
+        '`npm ls <package>` shows it.',
+      references: [NPM_DEPRECATE, OWASP_A03],
+      location: { file: 'package-lock.json' },
+    });
+    // A transitive package of development, in an old line that has a newer one which is fine.
+    expect(mkdir).toEqual({
+      id: 'DEP_DEPRECATED',
+      severity: 'low',
+      title: 'Deprecated dependency',
+      app: { ...ACME, org: 'local' },
+      evidence: {
+        subject: 'baip-fixture-mkdir@0.5.1',
+        package: 'baip-fixture-mkdir',
+        version: '0.5.1',
+        direct: false,
+        scope: 'dev',
+        message:
+          'Versions of baip-fixture-mkdir before 1.0 are no longer supported, upgrade to 1.x',
+        latest: '1.0.4',
+        latestDeprecated: false,
+        lockfiles: ['package-lock.json'],
+        lockfileCount: 1,
+        impact: 'minor',
+        easeOfAttack: 'complex',
+      },
+      remediation:
+        'Move to a version that is not deprecated: the latest one is not, and `message` often ' +
+        'names another. For a transitive package, upgrade the direct dependency that requires ' +
+        'it: `npm ls <package>` shows it.',
+      references: [NPM_DEPRECATE, OWASP_A03],
+      location: { file: 'package-lock.json' },
+    });
+    // The message the lockfile itself carries for the first package is not the one reported.
+    expect(JSON.stringify(deprecated(r.snapshot.findings))).not.toContain('no longer supported"');
+  });
+
+  it('reports a package that is both vulnerable and deprecated once by each rule', () => {
+    const about = r.snapshot.findings.filter(
+      (f) => f.evidence.subject === 'baip-fixture-mkdir@0.5.1',
+    );
+    expect(about.map((f) => [f.id, f.severity])).toEqual([
+      ['DEP_DEPRECATED', 'low'],
+      ['DEP_KNOWN_CVE', 'low'],
+    ]);
+    // What OSV.dev said is the same with and without the answers of the registry.
+    expect(r.snapshot.findings.filter((f) => f.id === 'DEP_KNOWN_CVE')).toHaveLength(
+      ACME_KNOWN_CVE.length,
+    );
+  });
+
+  it('says nothing about the version the registry does not know, nor about one that is not deprecated', () => {
+    expect(askedVersions(r.fake)).toContain('baip-fixture-test-kit@7.0.0');
+    const subjects = deprecated(r.snapshot.findings).map((f) => f.evidence.subject);
+    expect(subjects).not.toContain('baip-fixture-test-kit@7.0.0');
+    expect(subjects).not.toContain('baip-fixture-server@2.4.1');
+    // Neither is in a report at all: a package is named there by a finding only.
+    for (const name of REPORTS) {
+      expect(r.files[name], name).not.toContain('baip-fixture-test-kit');
+      expect(r.files[name], name).not.toContain('baip-fixture-server');
+    }
+  });
+
+  it('counts the findings in the inventory and in the summary', () => {
+    expect(report.summary.findings).toBe(26);
+    expect(report.summary.findingsBySeverity).toEqual({
+      critical: 4,
+      high: 3,
+      medium: 12,
+      low: 6,
+      info: 1,
+    });
+    expect(report.apps[0]).toMatchObject({
+      guid: 'project:acme-incidents',
+      findingCounts: { critical: 4, high: 3, medium: 12, low: 6, info: 1 },
+      highestSeverity: 'critical',
+      // One medium and one low finding more than without the answers of the registry.
+      riskScore: 541,
+    });
+  });
+
+  it('writes the same findings into the JSON, the CSV, the SARIF and the HTML report', () => {
+    expect(report.findings).toEqual(r.snapshot.findings);
+    expect(report.rules.find((rule) => rule.id === 'DEP_DEPRECATED')).toMatchObject({
+      title: 'Deprecated dependency',
+      owasp: ['A03:2025'],
+      helpUri:
+        'https://github.com/sebastianomarchesini/BAIP-Lens/blob/main/docs/rules.md#dep_deprecated',
+    });
+
+    // CSV: one row per finding; the location is the lockfile, the evidence one cell of JSON.
+    const rows = (r.files['baip-lens-findings.csv'] ?? '')
+      .split('\r\n')
+      .filter((row) => row.startsWith('DEP_DEPRECATED,'));
+    expect(rows.map((row) => row.split(',')[1])).toEqual(['medium', 'low']);
+    for (const row of rows) {
+      expect(row).toContain(',Deprecated dependency,local,project,acme-incidents,');
+      expect(row).toMatch(/,A03:2025,package-lock\.json,$/);
+    }
+    expect(rows[0]).toContain('""subject"":""baip-fixture-legacy-http@1.9.3""');
+    expect(rows[0]).toContain(`""message"":""${CLEANED}""`);
+    expect(rows[0]).toContain('""latestDeprecated"":true');
+    expect(rows[1]).toContain('""latest"":""1.0.4""');
+
+    // SARIF: a result per finding at the lockfile, ranked by the severity of the finding.
+    const sarif = JSON.parse(r.files['baip-lens-report.sarif'] ?? '{}') as SarifLog;
+    const results = (sarif.runs[0]?.results ?? []).filter((x) => x.ruleId === 'DEP_DEPRECATED');
+    expect(sarif.runs[0]?.tool.driver.rules.map((rule) => rule.id)).toContain('DEP_DEPRECATED');
+    expect(
+      results.map((x) => [
+        x.properties.evidence.subject,
+        x.level,
+        x.properties['security-severity'],
+      ]),
+    ).toEqual([
+      ['baip-fixture-legacy-http@1.9.3', 'warning', '5.5'],
+      ['baip-fixture-mkdir@0.5.1', 'note', '3.0'],
+    ]);
+    expect(results[0]?.properties.evidence.message).toBe(CLEANED);
+    for (const result of results) {
+      expect(result.locations[0]?.physicalLocation.artifactLocation).toEqual({
+        uri: 'package-lock.json',
+        uriBaseId: 'PROJECTROOT',
+      });
+      expect(result.message.text).toMatch(
+        /^Deprecated dependency \(local\/project\/acme-incidents\)\. /,
+      );
+    }
+
+    // HTML: the data of the report, embedded.
+    const html = r.files['baip-lens-report.html'] ?? '';
+    for (const [, subject] of ACME_DEPRECATED) expect(html, subject).toContain(`"${subject}"`);
+    expect(html).toContain(CLEANED);
+    expect(html).toContain(NPM_DEPRECATE);
+  });
+
+  it('shows the message cleaned in every output: no address of a person, no credential, no control character', () => {
+    // As the registry sent it, the message names a person, carries a password in a link, colours
+    // the terminal and turns the reading direction around.
+    const sentMessage = String(
+      ACME_REGISTRY_SCRIPT.versions?.['baip-fixture-legacy-http@1.9.3']?.deprecated,
+    );
+    for (const planted of ['registry.poison@example.com', 'POISON_registry_pw', '\u001b', '\u202e'])
+      expect(sentMessage, planted).toContain(planted);
+
+    const outputs = { ...r.files, terminal: terminal(r) };
+    expect(Object.keys(r.files).sort()).toEqual([...REPORTS, SNAPSHOT_FILE].sort());
+    for (const [name, content] of Object.entries(outputs)) {
+      for (const never of [
+        'registry.poison@example.com',
+        'POISON_registry_pw',
+        'ci:',
+        // The escape sequence and the direction mark, as characters and as JSON writes them.
+        '\u001b',
+        '\\u001b',
+        '[31m',
+        '\u202e',
+        '\\u202e',
+      ]) {
+        expect(content, `${name} contains ${JSON.stringify(never)}`).not.toContain(never);
+      }
+      // No control character but the line ends of the file itself, and no direction mark.
+      expect(hasHiddenCharacter(content), name).toBe(false);
+    }
+    // What is left of it is the same text in the snapshot and in every report that lists findings.
+    for (const name of [
+      SNAPSHOT_FILE,
+      'baip-lens-report.json',
+      'baip-lens-findings.csv',
+      'baip-lens-report.sarif',
+      'baip-lens-report.html',
+    ]) {
+      expect(r.files[name], name).toContain(CLEANED);
+    }
+    // The terminal says how many, never which, and repeats no message.
+    expect(terminal(r)).not.toMatch(/baip-fixture|no longer|deprecations\.example/);
+  });
+
+  it('keeps nothing of a registry document but the two fields: the people it names are in no output', () => {
+    // Every document of the scripted registry names its maintainers and who published it.
+    const never = [
+      ...POISON,
+      ...REGISTRY_POISON,
+      ...OSV_POISON,
+      // Keys of a document that no text of a report uses as a word.
+      '_npmUser',
+      '_npmOperationalInternal',
+      '_nodeVersion',
+      'shasum',
+      '"maintainers"',
+      '"contributors"',
+      ENV_TOKEN,
+      fixture.root,
+      tmpdir(),
+    ];
+    expect(Object.keys(r.files)).toHaveLength(6);
+    // No address, no token and no absolute path either.
+    expectNoLeaks({ ...r.files, terminal: terminal(r) }, never, [ABSOLUTE_PATH]);
+    // The message npm copied into the lockfile at install time is never the one reported.
+    for (const [name, content] of Object.entries(r.files)) {
+      expect(content, name).not.toContain('POISON_lock_deprecated');
+    }
+  });
+
+  it('gives the same findings again offline, in every format: report --from asks nothing', async () => {
+    const again = await tmp();
+    let out = '';
+    const io: CliIo = {
+      stdout: (text) => (out += text),
+      stderr: () => undefined,
+      env: {},
+      fetch: () => Promise.reject(new Error('network must not be used')),
+      now: () => NOW,
+    };
+    const args = ['report', '--from', join(r.outDir, SNAPSHOT_FILE), '--out', again];
+    expect(await main([...args, '--format', 'html,json,csv,sarif'], io)).toBe(EXIT.ok);
+    for (const name of REPORTS) {
+      expect(await readFile(join(again, name), 'utf8'), name).toBe(r.files[name]);
+    }
+    const second = JSON.parse(
+      await readFile(join(again, 'baip-lens-report.json'), 'utf8'),
+    ) as ReportJson;
+    expect(facts(second.findings)).toEqual(ACME_DEPRECATED);
+    expect(second.checks.find((item) => item.id === 'rule.DEP_DEPRECATED')?.status).toBe('ran');
+    expect(out).toMatch(/^Scanned project acme-incidents: 26 finding\(s\) \(4 critical, 3 high, /);
+  });
+
+  it('reports none of them when the lookup is turned off, and says that the rule did not run', async () => {
+    const off = await scan(fixture.root, dependencyFetch(BOTH), '--no-dependency-check');
+    expect(off.fake.calls).toEqual([]);
+    expect(deprecated(off.snapshot.findings)).toEqual([]);
+    expect(off.snapshot.raw.deprecations).toEqual([]);
+    expect(check(off, 'rule.DEP_DEPRECATED')).toEqual({
+      id: 'rule.DEP_DEPRECATED',
+      title: 'Deprecated dependency',
+      roles: [],
+      status: 'skipped',
+      reasonCode: 'dependency_skipped',
+      reason: 'needs collect.npm-deprecations, which did not run',
+    });
+    expectOnlyRulesOfTheLookupSkipped(off);
+    expect(off.out).toContain(
+      '  skipped rule.DEP_DEPRECATED: needs collect.npm-deprecations, which did not run\n',
+    );
+    expect(off.files['baip-lens-report.sarif']).toContain(
+      'Check rule.DEP_DEPRECATED skipped: needs collect.npm-deprecations, which did not run',
+    );
+  });
+
+  it('reports none of them when the registry could not be asked, and still what OSV.dev found', async () => {
+    const fake = scriptOsv(new FakeFetch(), ACME_OSV_SCRIPT).on(
+      'GET',
+      (url) => url.host === REGISTRY_HOST,
+      () => {
+        throw unreachable('registry.npmjs.org');
+      },
+    );
+    const down = await scan(fixture.root, fake);
+    expect(down.code, down.err).toBe(EXIT.ok);
+    expect(deprecated(down.snapshot.findings)).toEqual([]);
+    // Not a clean result: the report says that the rule did not run, and why.
+    expect(check(down, 'rule.DEP_DEPRECATED')).toMatchObject({
+      status: 'skipped',
+      reasonCode: 'dependency_skipped',
+      reason: 'needs collect.npm-deprecations, which did not run',
+    });
+    expectOnlyRulesOfTheLookupSkipped(down);
+    expect(skipped(down).map((item) => item.id)).toEqual([
+      'collect.npm-deprecations',
+      'rule.DEP_DEPRECATED',
+    ]);
+    // The lookup and the rule that reads its answers.
+    expect(down.out).toMatch(
+      /^Scanned project acme-incidents: 24 finding\(s\) \(.*\), 2 check\(s\) skipped\.\n/,
+    );
+    const others = (run: Run) => run.snapshot.findings.filter((f) => f.id !== 'DEP_DEPRECATED');
+    expect(others(down)).toEqual(others(r));
+    expect(check(down, 'rule.DEP_KNOWN_CVE')?.status).toBe('ran');
+  });
+
+  it('reports the deprecated packages when only OSV.dev is out of reach: each rule needs its own source', async () => {
+    const fake = scriptRegistry(
+      new FakeFetch().on('POST', QUERYBATCH, () => {
+        throw unreachable('api.osv.dev');
+      }),
+      ACME_REGISTRY_SCRIPT,
+    );
+    const down = await scan(fixture.root, fake);
+    expect(down.code, down.err).toBe(EXIT.ok);
+    expect(deprecated(down.snapshot.findings)).toEqual(deprecated(r.snapshot.findings));
+    expect(check(down, 'rule.DEP_DEPRECATED')?.status).toBe('ran');
+    expect(skipped(down).map((item) => item.id)).toEqual(['collect.osv', 'rule.DEP_KNOWN_CVE']);
+    expectOnlyRulesOfTheLookupSkipped(down);
+  });
+
+  it('reports none of a package that --dependency-exclude holds back', async () => {
+    const x = await scan(
+      fixture.root,
+      dependencyFetch(BOTH),
+      '--dependency-exclude',
+      'baip-fixture-legacy-*',
+    );
+    expect(x.code, x.err).toBe(EXIT.ok);
+    expect(facts(x.snapshot.findings).map(([, subject]) => subject)).toEqual([
+      'baip-fixture-mkdir@0.5.1',
+    ]);
+    expect(check(x, 'rule.DEP_DEPRECATED')?.status).toBe('ran');
+    // What was held back is counted by the other rule, and named nowhere.
+    expect(x.snapshot.findings.find((f) => f.id === 'DEP_NOT_CHECKED')?.evidence).toMatchObject({
+      excluded: 1,
+      checked: 8,
+    });
+    for (const [name, content] of Object.entries({ ...x.files, terminal: terminal(x) })) {
+      expect(content, name).not.toContain('baip-fixture-legacy-http');
+      expect(content, name).not.toContain('no longer maintained');
+    }
+  });
+});
+
+/*
  * `--fail-on` judges every finding, so since the lookup exists a vulnerable
  * package can fail a pipeline that passed before. The clean-cap fixture has
  * no finding of its own: what fails here is the package alone.
@@ -1536,6 +2028,97 @@ describe('baip-lens project --path --fail-on and a vulnerable package', () => {
       reason: 'needs collect.osv, which did not run',
     });
     expect(down.out).toContain('2 check(s) skipped');
+  });
+
+  it('judges a deprecated package like any other finding: a direct dependency that was given up fails at medium', async () => {
+    /** The newest version of a direct dependency of clean-cap, deprecated: there is none to move to. */
+    const givenUp: RegistryScript = {
+      versions: {
+        'baip-fixture-server@2.5.0': { deprecated: 'baip-fixture-server is no longer maintained' },
+      },
+      latest: { 'baip-fixture-server': { version: '2.5.0', deprecated: true } },
+    };
+    const failing = await scan(fixture.root, registryFetch(givenUp), '--fail-on', 'medium');
+    expect(failing.code).toBe(EXIT.findings);
+    expect(failing.snapshot.findings).toHaveLength(1);
+    expect(failing.snapshot.findings[0]).toMatchObject({
+      id: 'DEP_DEPRECATED',
+      severity: 'medium',
+      evidence: {
+        subject: 'baip-fixture-server@2.5.0',
+        direct: true,
+        message: 'baip-fixture-server is no longer maintained',
+        latest: '2.5.0',
+        latestDeprecated: true,
+      },
+      location: { file: 'package-lock.json' },
+    });
+    expect(failing.out).toMatch(
+      /^Scanned project clean-cap: 1 finding\(s\) \(0 critical, 0 high, 1 medium, /,
+    );
+    expect(Object.keys(failing.files)).toHaveLength(6);
+    // Below the threshold it passes, and so does the same package once a newer version is fine.
+    expect((await scan(fixture.root, registryFetch(givenUp), '--fail-on', 'high')).code).toBe(
+      EXIT.ok,
+    );
+    const upgradable = await scan(
+      fixture.root,
+      registryFetch({
+        versions: givenUp.versions,
+        latest: { 'baip-fixture-server': { version: '3.0.0' } },
+      }),
+      '--fail-on',
+      'medium',
+    );
+    expect(upgradable.code).toBe(EXIT.ok);
+    expect(upgradable.snapshot.findings.map((f) => [f.id, f.severity])).toEqual([
+      ['DEP_DEPRECATED', 'low'],
+    ]);
+    expect((await scan(fixture.root, registryFetch(givenUp), '--fail-on', 'low')).code).toBe(
+      EXIT.findings,
+    );
+  });
+
+  it('cannot fail on a deprecation it did not look up: turned off, or the registry out of reach', async () => {
+    const givenUp: RegistryScript = {
+      versions: { 'baip-fixture-server@2.5.0': { deprecated: true } },
+      latest: { 'baip-fixture-server': null },
+    };
+    const off = await scan(
+      fixture.root,
+      registryFetch(givenUp),
+      '--fail-on',
+      'low',
+      '--no-dependency-check',
+    );
+    expect(off.code).toBe(EXIT.ok);
+    expect(off.snapshot.findings).toEqual([]);
+    // Not a clean result: the report says the rule did not run.
+    expect(check(off, 'rule.DEP_DEPRECATED')?.status).toBe('skipped');
+
+    const registryDown = scriptOsv(new FakeFetch()).on(
+      'GET',
+      (url) => url.host === REGISTRY_HOST,
+      () => {
+        throw new TypeError('fetch failed');
+      },
+    );
+    const down = await scan(fixture.root, registryDown, '--fail-on', 'low');
+    expect(down.code).toBe(EXIT.ok);
+    expect(down.snapshot.findings).toEqual([]);
+    expect(check(down, 'rule.DEP_DEPRECATED')).toMatchObject({
+      status: 'skipped',
+      reason: 'needs collect.npm-deprecations, which did not run',
+    });
+    expect(down.out).toContain('2 check(s) skipped');
+    // Asked, and answered: a registry that names no latest version reads as a package given up.
+    const asked = await scan(fixture.root, registryFetch(givenUp), '--fail-on', 'medium');
+    expect(asked.code).toBe(EXIT.findings);
+    expect(asked.snapshot.findings[0]?.evidence).toMatchObject({
+      message: '',
+      latest: null,
+      latestDeprecated: true,
+    });
   });
 });
 

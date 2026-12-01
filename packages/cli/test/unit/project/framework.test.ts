@@ -16,6 +16,8 @@ import {
   DEPENDENCIES_COLLECTOR,
   DEPENDENCIES_COLLECTOR_SKIPPED,
   NOW,
+  NPM_DEPRECATIONS_COLLECTOR,
+  NPM_DEPRECATIONS_COLLECTOR_SKIPPED,
   OSV_COLLECTOR,
   OSV_COLLECTOR_SKIPPED,
   PROJECT_COLLECTOR,
@@ -192,12 +194,65 @@ describe('analyze: the rules that read the answers of a lookup', () => {
       PROJECT_COLLECTOR,
       DEPENDENCIES_COLLECTOR,
       OSV_COLLECTOR,
+      NPM_DEPRECATIONS_COLLECTOR,
     ]);
     expect(ran.ruleChecks).toHaveLength(PROJECT_ANALYZERS.length + DEPENDENCY_ANALYZERS.length);
     expect(ran.ruleChecks.slice(PROJECT_ANALYZERS.length).map((c) => [c.id, c.status])).toEqual([
       ['rule.DEP_KNOWN_CVE', 'ran'],
+      ['rule.DEP_DEPRECATED', 'ran'],
       ['rule.DEP_LOCKFILE_MISSING', 'ran'],
       ['rule.DEP_NOT_CHECKED', 'ran'],
+    ]);
+  });
+
+  it('each need the lookup on their own source: one source that could not be asked skips one rule', () => {
+    const ran = undefined;
+    const osvDown = 'needs collect.osv, which did not run';
+    const registryDown = 'needs collect.npm-deprecations, which did not run';
+    expect(
+      dependencyRules([
+        PROJECT_COLLECTOR,
+        DEPENDENCIES_COLLECTOR,
+        OSV_COLLECTOR,
+        NPM_DEPRECATIONS_COLLECTOR_SKIPPED,
+      ]),
+    ).toEqual([
+      ['rule.DEP_KNOWN_CVE', 'ran', ran],
+      ['rule.DEP_DEPRECATED', 'skipped', registryDown],
+      ['rule.DEP_LOCKFILE_MISSING', 'ran', ran],
+      ['rule.DEP_NOT_CHECKED', 'ran', ran],
+    ]);
+    expect(
+      dependencyRules([
+        PROJECT_COLLECTOR,
+        DEPENDENCIES_COLLECTOR,
+        OSV_COLLECTOR_SKIPPED,
+        NPM_DEPRECATIONS_COLLECTOR,
+      ]),
+    ).toEqual([
+      ['rule.DEP_KNOWN_CVE', 'skipped', osvDown],
+      ['rule.DEP_DEPRECATED', 'ran', ran],
+      ['rule.DEP_LOCKFILE_MISSING', 'ran', ran],
+      ['rule.DEP_NOT_CHECKED', 'ran', ran],
+    ]);
+    expect(
+      dependencyRules([
+        PROJECT_COLLECTOR,
+        DEPENDENCIES_COLLECTOR,
+        OSV_COLLECTOR_SKIPPED,
+        NPM_DEPRECATIONS_COLLECTOR_SKIPPED,
+      ]),
+    ).toEqual([
+      ['rule.DEP_KNOWN_CVE', 'skipped', osvDown],
+      ['rule.DEP_DEPRECATED', 'skipped', registryDown],
+      ['rule.DEP_LOCKFILE_MISSING', 'ran', ran],
+      ['rule.DEP_NOT_CHECKED', 'ran', ran],
+    ]);
+    // A snapshot written when only OSV.dev was asked has one of the two checks, and one of the two rules.
+    expect(dependencyRules([PROJECT_COLLECTOR, DEPENDENCIES_COLLECTOR, OSV_COLLECTOR])).toEqual([
+      ['rule.DEP_KNOWN_CVE', 'ran', ran],
+      ['rule.DEP_LOCKFILE_MISSING', 'ran', ran],
+      ['rule.DEP_NOT_CHECKED', 'ran', ran],
     ]);
   });
 
@@ -227,6 +282,19 @@ describe('analyze: the rules that read the answers of a lookup', () => {
       ['rule.DEP_LOCKFILE_MISSING', 'skipped', 'needs collect.dependencies, which did not run'],
       ['rule.DEP_NOT_CHECKED', 'skipped', 'needs collect.dependencies, which did not run'],
     ]);
+    // The same with the second source of the lookup.
+    expect(
+      dependencyRules([
+        PROJECT_COLLECTOR_SKIPPED,
+        DEPENDENCIES_COLLECTOR_SKIPPED,
+        { ...OSV_COLLECTOR_SKIPPED, reasonCode: 'dependency_skipped' },
+        { ...NPM_DEPRECATIONS_COLLECTOR_SKIPPED, reasonCode: 'dependency_skipped' },
+      ])[1],
+    ).toEqual([
+      'rule.DEP_DEPRECATED',
+      'skipped',
+      'needs collect.dependencies, collect.npm-deprecations, which did not run',
+    ]);
   });
 
   it('are no check of a scan that was handed no lookup, such as a snapshot written before it existed', () => {
@@ -236,6 +304,9 @@ describe('analyze: the rules that read the answers of a lookup', () => {
     ]);
     // Nor of a scan that has the lookup but no lockfiles: a rule needs every check it names.
     expect(dependencyRules([PROJECT_COLLECTOR, OSV_COLLECTOR])).toEqual([]);
+    expect(dependencyRules([PROJECT_COLLECTOR, OSV_COLLECTOR, NPM_DEPRECATIONS_COLLECTOR])).toEqual(
+      [],
+    );
   });
 });
 

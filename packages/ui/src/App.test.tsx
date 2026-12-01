@@ -131,13 +131,14 @@ describe('report UI', () => {
     embed(projectSample);
     renderAt('#/findings');
     expect(await screen.findByText('srv/services.cds:4')).toBeInTheDocument();
-    expect(screen.getAllByRole('article')).toHaveLength(24);
+    expect(screen.getAllByRole('article')).toHaveLength(26);
     const locations = [...document.querySelectorAll('code.finding-location')].map(
       (el) => el.textContent,
     );
     // Panels follow the rule order; the line is left out when the rule does not know it,
     // and the finding about packages that were not checked has no location at all.
-    // A vulnerable package points at the lockfile that pins it.
+    // A vulnerable package points at the lockfile that pins it (six of them), and so does a
+    // deprecated one (two).
     expect(locations).toEqual([
       'package.json',
       'package.json',
@@ -156,6 +157,8 @@ describe('report UI', () => {
       'app/incidents/webapp/index.html:7',
       'app/incidents/webapp/test/flpSandbox.html:9',
       'app/launchpage.html:6',
+      'package-lock.json',
+      'package-lock.json',
       'package-lock.json',
       'package-lock.json',
       'package-lock.json',
@@ -226,13 +229,93 @@ describe('report UI', () => {
     expect(within(articles[1]!).getByText(/reported as malicious code/)).toBeInTheDocument();
   });
 
+  it('shows the deprecated packages of a project scan with what the registry says', async () => {
+    embed(projectSample);
+    renderAt('#/findings');
+    await screen.findByText('srv/services.cds:4');
+    const panel = document.querySelector<HTMLElement>(
+      'ui5-panel[header-text="Deprecated dependency (2) · OWASP A03:2025"]',
+    );
+    expect(panel).not.toBeNull();
+    const articles = within(panel!).getAllByRole('article');
+    const evidence = (article: HTMLElement): Record<string, string> =>
+      Object.fromEntries(
+        [...article.querySelectorAll('dl.evidence > div')].map((row) => [
+          row.querySelector('dt')?.textContent,
+          row.querySelector('dd')?.textContent,
+        ]),
+      ) as Record<string, string>;
+    // Worst first: the direct dependency that was given up, then the old line of another package.
+    expect(articles.map(evidence)).toMatchObject([
+      {
+        subject: 'baip-fixture-legacy-http@1.9.3',
+        direct: 'true',
+        // The message as the scan stored it: cleaned there, and shown as text.
+        message:
+          'baip-fixture-legacy-http is no longer maintained, write to [e-mail] or see https://deprecations.example.org/legacy-http for a successor',
+        latest: '2.0.1',
+        latestDeprecated: 'true',
+        impact: 'minor',
+        easeOfAttack: 'advanced',
+      },
+      {
+        subject: 'baip-fixture-mkdir@0.5.1',
+        scope: 'dev',
+        latest: '1.0.4',
+        latestDeprecated: 'false',
+        easeOfAttack: 'complex',
+      },
+    ]);
+    expect(
+      within(articles[0]!).getByText(/^The package was given up as a whole/),
+    ).toBeInTheDocument();
+    expect(
+      within(articles[1]!).getByText(/^Move to a version that is not deprecated/),
+    ).toBeInTheDocument();
+    // An address in the message is text; the references of the finding are the links.
+    expect(articles[0]!.querySelector('ui5-link[href*="deprecations.example.org"]')).toBeNull();
+    expect(
+      articles[0]!.querySelector(
+        'ui5-link[href="https://docs.npmjs.com/cli/v11/commands/npm-deprecate"]',
+      ),
+    ).not.toBeNull();
+    expect(articles[0]!.querySelector('code.finding-location')?.textContent).toBe(
+      'package-lock.json',
+    );
+  });
+
+  it('shows a deprecation without a message or a latest version: nothing is made up for them', async () => {
+    const bare = structuredClone(projectSample);
+    const finding = bare.findings.find((f) => f.id === 'DEP_DEPRECATED')!;
+    // As a snapshot stores it for a version that was deprecated without a reason, of a package
+    // whose latest version the registry does not name.
+    Object.assign(finding.evidence, { message: '', latest: null });
+    delete finding.location;
+    embed(bare);
+    renderAt('#/findings');
+    await screen.findByText('srv/services.cds:4');
+    const panel = document.querySelector<HTMLElement>(
+      'ui5-panel[header-text="Deprecated dependency (2) · OWASP A03:2025"]',
+    );
+    const [first] = within(panel!).getAllByRole('article');
+    const row = (key: string): string | null | undefined =>
+      [...first!.querySelectorAll('dl.evidence > div')]
+        .find((item) => item.querySelector('dt')?.textContent === key)
+        ?.querySelector('dd')?.textContent;
+    expect(row('subject')).toBe('baip-fixture-legacy-http@1.9.3');
+    expect(row('message')).toBe('');
+    expect(row('latest')).toBe('—');
+    // Read from the installed tree of a deployed app: no file to point at.
+    expect(first!.querySelector('code.finding-location')).toBeNull();
+  });
+
   it('names the project when findings are filtered to it', async () => {
     embed(projectSample);
     renderAt('#/findings?app=project%3Aacme-incidents');
     expect(
       await screen.findByText(/Showing findings for project acme-incidents\./),
     ).toBeInTheDocument();
-    expect(screen.getAllByRole('article')).toHaveLength(24);
+    expect(screen.getAllByRole('article')).toHaveLength(26);
   });
 
   it('lists projects without app-only columns or grouping', async () => {

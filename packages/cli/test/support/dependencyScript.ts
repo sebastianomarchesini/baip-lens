@@ -502,3 +502,16 @@ export const ACME_DEPRECATIONS = [
     latestDeprecated: false,
   },
 ] as const;
+
+/**
+ * The findings of `DEP_DEPRECATED` for the acme-incidents fixture with the
+ * script above, in report order: `[severity, subject, latest, latestDeprecated]`.
+ * The direct dependency that was given up as a whole is `medium`; the old
+ * line of a package that only development needs, which also has an advisory
+ * in `ACME_OSV_SCRIPT`, is `low`. The version the registry does not know is
+ * not among them.
+ */
+export const ACME_DEPRECATED = [
+  ['medium', 'baip-fixture-legacy-http@1.9.3', '2.0.1', true],
+  ['low', 'baip-fixture-mkdir@0.5.1', '1.0.4', false],
+] as const;

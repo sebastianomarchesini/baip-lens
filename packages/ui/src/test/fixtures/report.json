@@ -645,6 +645,16 @@
       "helpUri": "https://github.com/sebastianomarchesini/BAIP-Lens/blob/main/docs/rules.md#dep_known_cve"
     },
     {
+      "id": "DEP_DEPRECATED",
+      "title": "Deprecated dependency",
+      "description": "A package version that an npm lockfile of the project pins from the public npm registry is marked as deprecated there: its maintainers say that it should no longer be used, and it gets no more fixes, security fixes included. Medium for a direct dependency whose latest version is deprecated as well (the package was given up as a whole and has to be replaced), else low.",
+      "roles": [],
+      "owasp": [
+        "A03:2025"
+      ],
+      "helpUri": "https://github.com/sebastianomarchesini/BAIP-Lens/blob/main/docs/rules.md#dep_deprecated"
+    },
+    {
       "id": "DEP_LOCKFILE_MISSING",
       "title": "No npm lockfile could be read for the declared dependencies",
       "description": "The root package.json declares dependencies, but no npm lockfile (package-lock.json or npm-shrinkwrap.json) could be read for it. Without one the installed versions are not known, and no package can be checked for known vulnerabilities or deprecation.",

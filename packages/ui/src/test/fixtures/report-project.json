@@ -130,6 +130,12 @@
       "status": "ran"
     },
     {
+      "id": "rule.DEP_DEPRECATED",
+      "title": "Deprecated dependency",
+      "roles": [],
+      "status": "ran"
+    },
+    {
       "id": "rule.DEP_LOCKFILE_MISSING",
       "title": "No npm lockfile could be read for the declared dependencies",
       "roles": [],
@@ -165,12 +171,12 @@
       "findingCounts": {
         "critical": 4,
         "high": 3,
-        "medium": 11,
-        "low": 5,
+        "medium": 12,
+        "low": 6,
         "info": 1
       },
       "highestSeverity": "critical",
-      "riskScore": 535
+      "riskScore": 541
     }
   ],
   "findings": [
@@ -657,6 +663,41 @@
       }
     },
     {
+      "id": "DEP_DEPRECATED",
+      "severity": "medium",
+      "title": "Deprecated dependency",
+      "app": {
+        "guid": "project:acme-incidents",
+        "name": "acme-incidents",
+        "space": "project",
+        "org": "local"
+      },
+      "evidence": {
+        "subject": "baip-fixture-legacy-http@1.9.3",
+        "package": "baip-fixture-legacy-http",
+        "version": "1.9.3",
+        "direct": true,
+        "scope": "prod",
+        "message": "baip-fixture-legacy-http is no longer maintained, write to [e-mail] or see https://deprecations.example.org/legacy-http for a successor",
+        "latest": "2.0.1",
+        "latestDeprecated": true,
+        "lockfiles": [
+          "package-lock.json"
+        ],
+        "lockfileCount": 1,
+        "impact": "minor",
+        "easeOfAttack": "advanced"
+      },
+      "remediation": "The package was given up as a whole: replace it (`message` often names a successor). For a transitive package, upgrade or replace the direct dependency that requires it: `npm ls <package>` shows it.",
+      "references": [
+        "https://docs.npmjs.com/cli/v11/commands/npm-deprecate",
+        "https://owasp.org/Top10/2025/A03_2025-Software_Supply_Chain_Failures/"
+      ],
+      "location": {
+        "file": "package-lock.json"
+      }
+    },
+    {
       "id": "DEP_KNOWN_CVE",
       "severity": "medium",
       "title": "Dependency with a known vulnerability",
@@ -826,6 +867,41 @@
       ],
       "location": {
         "file": "package.json"
+      }
+    },
+    {
+      "id": "DEP_DEPRECATED",
+      "severity": "low",
+      "title": "Deprecated dependency",
+      "app": {
+        "guid": "project:acme-incidents",
+        "name": "acme-incidents",
+        "space": "project",
+        "org": "local"
+      },
+      "evidence": {
+        "subject": "baip-fixture-mkdir@0.5.1",
+        "package": "baip-fixture-mkdir",
+        "version": "0.5.1",
+        "direct": false,
+        "scope": "dev",
+        "message": "Versions of baip-fixture-mkdir before 1.0 are no longer supported, upgrade to 1.x",
+        "latest": "1.0.4",
+        "latestDeprecated": false,
+        "lockfiles": [
+          "package-lock.json"
+        ],
+        "lockfileCount": 1,
+        "impact": "minor",
+        "easeOfAttack": "complex"
+      },
+      "remediation": "Move to a version that is not deprecated: the latest one is not, and `message` often names another. For a transitive package, upgrade the direct dependency that requires it: `npm ls <package>` shows it.",
+      "references": [
+        "https://docs.npmjs.com/cli/v11/commands/npm-deprecate",
+        "https://owasp.org/Top10/2025/A03_2025-Software_Supply_Chain_Failures/"
+      ],
+      "location": {
+        "file": "package-lock.json"
       }
     },
     {
@@ -1156,6 +1232,16 @@
       "helpUri": "https://github.com/sebastianomarchesini/BAIP-Lens/blob/main/docs/rules.md#dep_known_cve"
     },
     {
+      "id": "DEP_DEPRECATED",
+      "title": "Deprecated dependency",
+      "description": "A package version that an npm lockfile of the project pins from the public npm registry is marked as deprecated there: its maintainers say that it should no longer be used, and it gets no more fixes, security fixes included. Medium for a direct dependency whose latest version is deprecated as well (the package was given up as a whole and has to be replaced), else low.",
+      "roles": [],
+      "owasp": [
+        "A03:2025"
+      ],
+      "helpUri": "https://github.com/sebastianomarchesini/BAIP-Lens/blob/main/docs/rules.md#dep_deprecated"
+    },
+    {
       "id": "DEP_LOCKFILE_MISSING",
       "title": "No npm lockfile could be read for the declared dependencies",
       "description": "The root package.json declares dependencies, but no npm lockfile (package-lock.json or npm-shrinkwrap.json) could be read for it. Without one the installed versions are not known, and no package can be checked for known vulnerabilities or deprecation.",
@@ -1179,12 +1265,12 @@
   "summary": {
     "apps": 0,
     "projects": 1,
-    "findings": 24,
+    "findings": 26,
     "findingsBySeverity": {
       "critical": 4,
       "high": 3,
-      "medium": 11,
-      "low": 5,
+      "medium": 12,
+      "low": 6,
       "info": 1
     },
     "checksSkipped": 0

@@ -639,8 +639,24 @@ function expectOnlyReads(r: Run): void {
 
 describe('baip-lens project --cf', () => {
   it('lists the apps of the cf target space, reads the chosen one over read-only SFTP and reports it', async () => {
-    // OSV.dev knows advisories for three of the four public packages the app has installed.
-    const r = await run({ osv: ACME_OSV_SCRIPT });
+    // OSV.dev knows advisories for three of the four public packages the app has installed, and
+    // the registry marks two of them as deprecated: a direct dependency that was given up as a
+    // whole, and an old line of a transitive one.
+    const r = await run({
+      osv: ACME_OSV_SCRIPT,
+      registry: {
+        versions: {
+          'baip-fixture-server@2.4.1': {
+            deprecated: 'baip-fixture-server is no longer maintained',
+          },
+          'baip-fixture-merge@4.17.20': { deprecated: 'Upgrade to baip-fixture-merge 5' },
+        },
+        latest: {
+          'baip-fixture-server': { version: '2.4.1', deprecated: true },
+          'baip-fixture-merge': { version: '5.1.0' },
+        },
+      },
+    });
     expect(r.code, r.err).toBe(EXIT.ok);
 
     // The Space Developer warning and the audit event come first.
@@ -761,12 +777,15 @@ describe('baip-lens project --cf', () => {
       'Read 1 npm lockfile(s): 4 package(s) from the public npm registry, 2 other package(s) not checked\n',
     );
     // The versions are known, so nothing is missing; the installed packages that have an
-    // advisory are reported, worst first, and the packages left unchecked are said.
+    // advisory or are deprecated are reported, worst first, and the packages left unchecked
+    // are said.
     const dependencyFindings = report.findings.filter((f) => f.id.startsWith('DEP_'));
     expect(dependencyFindings.map((f) => [f.id, f.severity, f.evidence.subject])).toEqual([
       ['DEP_KNOWN_CVE', 'critical', '@baip-fixture/odata@3.1.0'],
       ['DEP_KNOWN_CVE', 'high', 'baip-fixture-merge@4.17.20'],
+      ['DEP_DEPRECATED', 'medium', 'baip-fixture-server@2.4.1'],
       ['DEP_KNOWN_CVE', 'medium', 'baip-fixture-watcher@2.3.3'],
+      ['DEP_DEPRECATED', 'low', 'baip-fixture-merge@4.17.20'],
       ['DEP_NOT_CHECKED', 'info', 'dependencies'],
     ]);
     // A finding never points into node_modules: no finding has a location there, in the JSON
@@ -780,6 +799,13 @@ describe('baip-lens project --cf', () => {
       [ACME_UNRATED],
     ]);
     for (const finding of vulnerable) {
+      expect('location' in finding, finding.evidence.subject).toBe(false);
+      expect(finding.evidence.lockfiles).toEqual(['node_modules/.package-lock.json']);
+    }
+    // The same for a deprecated package: named in the evidence, located nowhere.
+    const deprecated = dependencyFindings.filter((f) => f.id === 'DEP_DEPRECATED');
+    expect(deprecated).toHaveLength(2);
+    for (const finding of deprecated) {
       expect('location' in finding, finding.evidence.subject).toBe(false);
       expect(finding.evidence.lockfiles).toEqual(['node_modules/.package-lock.json']);
     }
@@ -810,6 +836,12 @@ describe('baip-lens project --cf', () => {
         .filter((result) => result.ruleId === 'DEP_KNOWN_CVE')
         .map((result) => result.locations[0]?.physicalLocation.artifactLocation.uri),
     ).toEqual(['project/incidents-srv', 'project/incidents-srv', 'project/incidents-srv']);
+    // And so is a deprecated one.
+    expect(
+      results
+        .filter((result) => result.ruleId === 'DEP_DEPRECATED')
+        .map((result) => result.locations[0]?.physicalLocation.artifactLocation.uri),
+    ).toEqual(['project/incidents-srv', 'project/incidents-srv']);
 
     // stdout lists the report files it wrote, so only the others must be free of absolute paths.
     expectNoLeaks({ stdout: r.out }, [...POISON, r.token]);
@@ -2350,20 +2382,35 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
     raw: { advisories: unknown[]; vulnerablePackages: unknown[]; deprecations: unknown[] };
   }
 
+  /** The rules that read the answers of a lookup, each with the check of the source it needs. */
+  const RULE_SOURCES: Record<string, string> = {
+    'rule.DEP_KNOWN_CVE': 'collect.osv',
+    'rule.DEP_DEPRECATED': 'collect.npm-deprecations',
+  };
+
   /**
    * The skipped checks of the scan itself. A rule that reads the answers of
-   * the lookup is skipped with it, and says so; nothing else is skipped.
+   * a lookup is skipped with that lookup, and says which one it needs; a rule
+   * whose source answered is not skipped, and nothing else is.
    */
   function skippedLookups(report: ReportJson): CheckJson[] {
     const skipped = skippedChecks(report);
-    for (const check of skipped.filter((item) => !item.id.startsWith('collect.'))) {
+    const sources = skipped.filter((item) => item.id.startsWith('collect.'));
+    const rules = skipped.filter((item) => !item.id.startsWith('collect.'));
+    for (const check of rules) {
+      expect(Object.keys(RULE_SOURCES), check.id).toContain(check.id);
       expect(check).toMatchObject({
         reasonCode: 'dependency_skipped',
-        reason: 'needs collect.osv, which did not run',
+        reason: `needs ${RULE_SOURCES[check.id]}, which did not run`,
       });
-      expect(check.id).toMatch(/^rule\.DEP_/);
     }
-    return skipped.filter((item) => item.id.startsWith('collect.'));
+    const down = new Set(sources.map((item) => item.id));
+    expect(rules.map((check) => RULE_SOURCES[check.id]).sort()).toEqual(
+      Object.values(RULE_SOURCES)
+        .filter((source) => down.has(source))
+        .sort(),
+    );
+    return sources;
   }
 
   async function lookedUp(dir: string): Promise<LookedUpJson> {
@@ -3031,6 +3078,45 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
       expect(snapshot.raw.vulnerablePackages).toHaveLength(1);
       expect(skippedChecks(await reportOf(r.outDir))).toEqual([]);
 
+      // The rule reads the table: one finding for the package, with the cleaned message and the
+      // version to move to, and no location (the version was read from the installed tree).
+      const dependencies = await dependencyFindings(r.outDir);
+      expect(dependencies.map((f) => [f.id, f.severity, f.evidence.subject])).toEqual([
+        ['DEP_KNOWN_CVE', 'critical', 'baip-fixture-merge@4.17.20'],
+        ['DEP_DEPRECATED', 'low', '@baip-fixture/odata@3.1.0'],
+        ['DEP_NOT_CHECKED', 'info', 'dependencies'],
+      ]);
+      const [finding] = dependencies.filter((f) => f.id === 'DEP_DEPRECATED');
+      expect(finding).toMatchObject({
+        severity: 'low',
+        app: { guid: 'project:incidents-srv' },
+        evidence: {
+          subject: '@baip-fixture/odata@3.1.0',
+          package: '@baip-fixture/odata',
+          version: '3.1.0',
+          // The root package.json of the app lists it, and a newer version is fine.
+          direct: true,
+          scope: 'prod',
+          message: ODATA_ROW.message,
+          latest: '4.0.2',
+          latestDeprecated: false,
+          lockfiles: ['node_modules/.package-lock.json'],
+          lockfileCount: 1,
+          impact: 'minor',
+          easeOfAttack: 'complex',
+        },
+      });
+      expect('location' in (finding ?? {})).toBe(false);
+      expect(finding?.remediation).toMatch(/^Move to a version that is not deprecated/);
+      // No text of the finding names a path of the container.
+      expect(finding?.remediation).not.toContain('node_modules');
+      expect(snapshot.checks.find((check) => check.id === 'rule.DEP_DEPRECATED')).toMatchObject({
+        status: 'ran',
+        roles: [],
+      });
+      // Next to the two critical findings of its files and the vulnerable package.
+      expect(r.out).toMatch(/^Scanned deployed app incidents-srv: 6 finding\(s\) \(3 critical, /);
+
       // Nothing of a document but the row reaches a file or the terminal.
       const never = [...POISON, r.token, ...REGISTRY_POISON, ...OSV_POISON];
       expectNoLeaks({ stdout: r.out }, never);
@@ -3095,6 +3181,28 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
         'collect.osv',
         'collect.npm-deprecations',
       ]);
+      // One finding for each app that has the package installed: a direct dependency of both,
+      // given up as a whole and without a word about why.
+      const findings = (await dependencyFindings(r.outDir)).filter(
+        (f) => f.id === 'DEP_DEPRECATED',
+      );
+      expect(findings.map((f) => [f.app.guid, f.severity, f.evidence.subject])).toEqual([
+        ['project:acme-router', 'medium', 'baip-fixture-server@2.4.1'],
+        ['project:acme-srv', 'medium', 'baip-fixture-server@2.4.1'],
+      ]);
+      for (const finding of findings) {
+        expect(finding.evidence).toMatchObject({
+          direct: true,
+          message: '',
+          latest: '2.4.1',
+          latestDeprecated: true,
+          lockfiles: ['node_modules/.package-lock.json'],
+          impact: 'minor',
+          easeOfAttack: 'advanced',
+        });
+        expect('location' in finding).toBe(false);
+        expect(finding.remediation).toMatch(/^The package was given up as a whole/);
+      }
       await expectSameOffline(r);
       await expectNothingLeaked(r);
     }, 20_000);
@@ -3175,11 +3283,19 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
         '  skipped collect.npm-deprecations: registry.npmjs.org could not be reached\n',
       );
       expect(r.out).toMatch(/, \d+ check\(s\) skipped\.\n/);
+      // The rule that reads the answers of the registry did not run and says which lookup it
+      // needs; the rule about the answers of OSV.dev is not skipped with it.
+      expect(skippedLookups(report)).toEqual(skippedSources(report));
+      expect(skippedChecks(report).map((check) => [check.id, check.reason])).toEqual([
+        ['collect.npm-deprecations', 'registry.npmjs.org could not be reached'],
+        ['rule.DEP_DEPRECATED', 'needs collect.npm-deprecations, which did not run'],
+      ]);
       // The files were read and judged all the same, and so were the answers of OSV.dev.
       const ids = report.findings.map((f) => f.id);
       expect(ids).toContain('CAP_MOCKED_AUTH_IN_PROD');
       expect(ids).toContain('DEP_KNOWN_CVE');
       expect(ids).toContain('DEP_NOT_CHECKED');
+      expect(ids).not.toContain('DEP_DEPRECATED');
       const snapshot = await lookedUp(r.outDir);
       // It was allowed to ask; that it could not is what the check says.
       expect(snapshot.options.dependencyCheck).toBe(true);
