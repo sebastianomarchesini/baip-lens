@@ -183,7 +183,7 @@ const summaryOf = (json: string | undefined): Record<string, unknown> =>
  * How many packages the report says the lookup had to ask about. The Overview
  * of the HTML report names the two sources only when this is above zero.
  */
-const lookedUp = (r: Run): unknown => summaryOf(r.files['baip-lens-report.json']).packagesLookedUp;
+const lookedUp = (r: Run): unknown => summaryOf(r.files['baip-lens-report.json']).packagesToLookUp;
 /** The data of the HTML report: the JSON the page embeds. */
 const htmlData = (r: Run): string | undefined =>
   (r.files['baip-lens-report.html'] ?? '').match(
@@ -454,7 +454,7 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       expect(offline.err).not.toContain('registry.npmjs.org');
       // No lookup, so the report holds no count of packages that were asked about.
       expect(summaryOf(offline.files['baip-lens-report.json'])).not.toHaveProperty(
-        'packagesLookedUp',
+        'packagesToLookUp',
       );
     });
 
@@ -547,7 +547,7 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       expect(dependencies?.lockfiles[0]).toMatchObject({ kept: 5, notKept: { excluded: 4 } });
       expect(x.snapshot.raw.vulnerablePackages).toEqual([]);
       const notChecked = x.snapshot.findings.find((f) => f.id === 'DEP_NOT_CHECKED');
-      expect(notChecked?.evidence).toMatchObject({ excluded: 4, checked: 5 });
+      expect(notChecked?.evidence).toMatchObject({ excluded: 4, kept: 5 });
 
       // Neither a held-back name nor a pattern is written anywhere, or printed.
       for (const [name, content] of Object.entries({ ...x.files, terminal: terminal(x) })) {
@@ -585,7 +585,7 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       expect(dependencies?.packages.map((item) => `${item.name}@${item.version}`)).toEqual(kept);
       expect(dependencies?.lockfiles[0]).toMatchObject({ kept: 5, notKept: { excluded: 4 } });
       const notChecked = x.snapshot.findings.find((f) => f.id === 'DEP_NOT_CHECKED');
-      expect(notChecked?.evidence).toMatchObject({ excluded: 4, checked: 5 });
+      expect(notChecked?.evidence).toMatchObject({ excluded: 4, kept: 5 });
       expect(findingIds(x)).not.toContain('DEP_KNOWN_CVE');
       for (const [name, content] of Object.entries({ ...x.files, terminal: terminal(x) })) {
         expect(content, name).not.toMatch(
@@ -1158,7 +1158,7 @@ describe('baip-lens project --path and the findings about vulnerable packages', 
     // What was held back is counted by the other rule, and named nowhere.
     expect(x.snapshot.findings.find((f) => f.id === 'DEP_NOT_CHECKED')?.evidence).toMatchObject({
       excluded: 3,
-      checked: 6,
+      kept: 6,
     });
     for (const [name, content] of Object.entries({ ...x.files, terminal: terminal(x) })) {
       expect(content, name).not.toMatch(/baip-fixture-merge|baip-fixture\/odata/);
@@ -2152,7 +2152,7 @@ describe('baip-lens project --path and the findings about deprecated packages', 
     // What was held back is counted by the other rule, and named nowhere.
     expect(x.snapshot.findings.find((f) => f.id === 'DEP_NOT_CHECKED')?.evidence).toMatchObject({
       excluded: 1,
-      checked: 8,
+      kept: 8,
     });
     for (const [name, content] of Object.entries({ ...x.files, terminal: terminal(x) })) {
       expect(content, name).not.toContain('baip-fixture-legacy-http');

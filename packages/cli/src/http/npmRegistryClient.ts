@@ -160,8 +160,10 @@ export class NpmRegistryClient {
   /**
    * `GET /<package>/<version>`: what the registry says about that version,
    * or null when it does not know it (404): a version that was unpublished,
-   * or a package that is not public after all. Any other answer than those
-   * two is a failure, and so is a document about another version.
+   * or, as is assumed, a package that is not public after all (what the
+   * registry answers about a private package without a credential was not
+   * tried: docs/data-sources.md §12.8). Any other answer than those two is a
+   * failure, and so is a document about another version.
    */
   async version(name: string, version: string): Promise<RegistryVersion | null> {
     if (!isPackageName(name) || !isPackageVersion(version)) throw notRequestable();

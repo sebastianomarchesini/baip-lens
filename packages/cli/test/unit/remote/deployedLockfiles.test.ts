@@ -590,7 +590,7 @@ describe('DEP_LOCKFILE_MISSING and DEP_NOT_CHECKED on a deployed app', () => {
     expect(runRule(lockfileMissing, both.project)).toEqual([]);
     // The private package of the installed tree is still said to be unchecked.
     expect(runRule(notChecked, both.project).map((f) => f.evidence)).toEqual([
-      { subject: 'dependencies', ...ZERO, otherRegistry: 1, lockfilesNotRead: 0, checked: 4 },
+      { subject: 'dependencies', ...ZERO, otherRegistry: 1, lockfilesNotRead: 0, kept: 4 },
     ]);
   });
 
@@ -598,7 +598,7 @@ describe('DEP_LOCKFILE_MISSING and DEP_NOT_CHECKED on a deployed app', () => {
     const { project } = await deployed({ [HIDDEN_LOCKFILE]: '{', 'package-lock.json': PUSHED });
     expect(runRule(lockfileMissing, project)).toEqual([]);
     expect(runRule(notChecked, project).map((f) => f.evidence)).toEqual([
-      { subject: 'dependencies', ...ZERO, otherRegistry: 1, lockfilesNotRead: 1, checked: 2 },
+      { subject: 'dependencies', ...ZERO, otherRegistry: 1, lockfilesNotRead: 1, kept: 2 },
     ]);
   });
 

@@ -354,7 +354,7 @@ describe('baip-lens project on the acme-incidents fixture', () => {
       subject: 'dependencies',
       ...ACME_NOT_KEPT,
       lockfilesNotRead: 0,
-      checked: ACME_PUBLIC_PACKAGES.length,
+      kept: ACME_PUBLIC_PACKAGES.length,
     });
     expect(byId.get('DEP_NOT_CHECKED:dependencies')?.location).toBeUndefined();
     for (const finding of snapshot.findings) {

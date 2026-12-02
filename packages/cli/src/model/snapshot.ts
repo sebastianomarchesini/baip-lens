@@ -199,7 +199,7 @@ export const ReportDataSchema = SnapshotSchema.omit({ raw: true }).extend({
      * Absent when the lookup was off (a landscape scan,
      * `--no-dependency-check`) and in reports written before the count was.
      */
-    packagesLookedUp: z.number().int().nonnegative().optional(),
+    packagesToLookUp: z.number().int().nonnegative().optional(),
   }),
 });
 export type ReportData = z.infer<typeof ReportDataSchema>;

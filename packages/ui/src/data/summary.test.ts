@@ -329,13 +329,13 @@ describe('what a project scan says it did', () => {
     /** The report with this count of packages; without one, as an earlier version wrote it. */
     function counting(count: number | undefined, base: ReportData = project): ReportData {
       const summary = { ...base.summary };
-      delete summary.packagesLookedUp;
-      if (count !== undefined) summary.packagesLookedUp = count;
+      delete summary.packagesToLookUp;
+      if (count !== undefined) summary.packagesToLookUp = count;
       return { ...base, summary };
     }
 
     it('has the count in the sample: its nine public packages were asked about', () => {
-      expect(project.summary.packagesLookedUp).toBe(9);
+      expect(project.summary.packagesToLookUp).toBe(9);
       expect(last(project)).toBe(asked('OSV.dev and the npm registry'));
     });
 
@@ -356,7 +356,7 @@ describe('what a project scan says it did', () => {
 
     it('reads a report without the count as before: by its checks', () => {
       const before = counting(undefined);
-      expect(before.summary).not.toHaveProperty('packagesLookedUp');
+      expect(before.summary).not.toHaveProperty('packagesToLookUp');
       expect(last(before)).toBe(asked('OSV.dev and the npm registry'));
       expect(last(looking('ran', null, before))).toBe(asked('OSV.dev'));
       expect(last(looking('disabled', 'disabled', before))).toBe(FILES_ONLY);

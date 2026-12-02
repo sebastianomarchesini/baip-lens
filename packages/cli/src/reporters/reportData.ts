@@ -5,10 +5,12 @@ import type { ReportData, Snapshot } from '../model/snapshot.js';
 /**
  * How many package versions the lookup of a project scan had to ask about:
  * the distinct `name@version` pairs the lockfile step kept, over all
- * projects. They are counted from the raw data, so `report --from` gives the
+ * projects, as `packagesToLookUp` of `src/dependencyCheck.ts` lists them. It
+ * says what was to be looked up, not that a source answered: the checks say
+ * that. They are counted from the raw data, so `report --from` gives the
  * same number offline. Undefined when the lookup was off: nothing was asked.
  */
-function packagesLookedUp(snapshot: Snapshot): number | undefined {
+function countToLookUp(snapshot: Snapshot): number | undefined {
   if (!snapshot.options.dependencyCheck) return undefined;
   const distinct = new Set<string>();
   for (const project of snapshot.raw.projects) {
@@ -24,7 +26,7 @@ function packagesLookedUp(snapshot: Snapshot): number | undefined {
 export function toReportData(snapshot: Snapshot): ReportData {
   const findingsBySeverity = emptySeverityCounts();
   for (const finding of snapshot.findings) findingsBySeverity[finding.severity] += 1;
-  const lookedUp = packagesLookedUp(snapshot);
+  const toLookUp = countToLookUp(snapshot);
   return {
     schemaVersion: snapshot.schemaVersion,
     tool: snapshot.tool,
@@ -42,7 +44,7 @@ export function toReportData(snapshot: Snapshot): ReportData {
       findingsBySeverity,
       checksSkipped: snapshot.checks.filter((c) => c.status === 'skipped').length,
       // Only the number: no name of a package is in the summary.
-      ...(lookedUp === undefined ? {} : { packagesLookedUp: lookedUp }),
+      ...(toLookUp === undefined ? {} : { packagesToLookUp: toLookUp }),
     },
   };
 }

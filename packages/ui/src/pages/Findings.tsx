@@ -29,6 +29,23 @@ export function formatLocation(location: NonNullable<Finding['location']>): stri
   return location.line === undefined ? location.file : `${location.file}:${location.line}`;
 }
 
+/** The rules whose findings are each about one version of one package, as in the SARIF report. */
+const PACKAGE_RULES: ReadonlySet<string> = new Set(['DEP_KNOWN_CVE', 'DEP_DEPRECATED']);
+
+/**
+ * What a finding is called in the list. The findings of a package rule share
+ * their title, so a project with many of them would show the same line again
+ * and again, and a screen reader would announce it as often: theirs begins
+ * with the package and its version, as the evidence names them.
+ */
+export function findingHeading(finding: Finding): string {
+  const { package: name, version } = finding.evidence;
+  if (!PACKAGE_RULES.has(finding.id) || typeof name !== 'string' || typeof version !== 'string') {
+    return finding.title;
+  }
+  return `${name}@${version}: ${finding.title}`;
+}
+
 /** One project yields many findings per rule, so the key needs where and what. */
 function findingKey(finding: Finding): string {
   const where = finding.location ? formatLocation(finding.location) : '';
@@ -37,10 +54,11 @@ function findingKey(finding: Finding): string {
 
 function FindingItem({ finding }: { finding: Finding }) {
   const location = finding.location ? formatLocation(finding.location) : undefined;
+  const heading = findingHeading(finding);
   return (
     <ListItemCustom
       accessibleName={[
-        `${SEVERITY_LABEL[finding.severity]}: ${finding.title}, ${finding.app.name}`,
+        `${SEVERITY_LABEL[finding.severity]}: ${heading}, ${finding.app.name}`,
         location,
       ]
         .filter(Boolean)
@@ -50,7 +68,7 @@ function FindingItem({ finding }: { finding: Finding }) {
         <header className="finding-header">
           <SeverityStatus severity={finding.severity} />
           <Title level="H5" wrappingType="Normal">
-            {finding.title}
+            {heading}
           </Title>
         </header>
         <Text className="finding-app">

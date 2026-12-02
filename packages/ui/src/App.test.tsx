@@ -1,8 +1,10 @@
 import { QueryClient } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import type { Finding } from '@baip-lens/model';
 import { App } from './App';
 import { DATA_ELEMENT_ID } from './data/report';
+import { findingHeading } from './pages/Findings';
 import projectSample from './test/fixtures/report-project.json';
 import sample from './test/fixtures/report.json';
 
@@ -282,6 +284,92 @@ describe('report UI', () => {
     expect(articles[0]!.querySelector('code.finding-location')?.textContent).toBe(
       'package-lock.json',
     );
+  });
+
+  it('names the package in the heading of its finding, and in what a screen reader announces', async () => {
+    embed(projectSample);
+    renderAt('#/findings');
+    await screen.findByText('srv/services.cds:4');
+    const items = (title: string): { heading: string; name: string }[] => {
+      const panel = document.querySelector<HTMLElement>(`ui5-panel[header-text^="${title} ("]`);
+      expect(panel, title).not.toBeNull();
+      return [...panel!.querySelectorAll('ui5-li-custom')].map((item) => ({
+        heading: item.querySelector('.finding-header ui5-title')?.textContent ?? '',
+        name: item.getAttribute('accessible-name') ?? '',
+      }));
+    };
+    // The findings of a package rule share their title: the package tells them apart.
+    const vulnerable = items('Dependency with a known vulnerability');
+    expect(vulnerable.map((item) => item.heading)).toEqual([
+      '@baip-fixture/odata@3.1.0: Dependency with a known vulnerability',
+      'baip-fixture-queue@5.0.2: Dependency with a known vulnerability',
+      'baip-fixture-merge@4.17.20: Dependency with a known vulnerability',
+      'baip-fixture-merge@3.10.1: Dependency with a known vulnerability',
+      'baip-fixture-watcher@2.3.3: Dependency with a known vulnerability',
+      'baip-fixture-mkdir@0.5.1: Dependency with a known vulnerability',
+    ]);
+    expect(vulnerable.map((item) => item.name)).toEqual([
+      'Critical: @baip-fixture/odata@3.1.0: Dependency with a known vulnerability, acme-incidents, package-lock.json',
+      'Critical: baip-fixture-queue@5.0.2: Dependency with a known vulnerability, acme-incidents, package-lock.json',
+      'High: baip-fixture-merge@4.17.20: Dependency with a known vulnerability, acme-incidents, package-lock.json',
+      'Medium: baip-fixture-merge@3.10.1: Dependency with a known vulnerability, acme-incidents, package-lock.json',
+      'Medium: baip-fixture-watcher@2.3.3: Dependency with a known vulnerability, acme-incidents, package-lock.json',
+      'Low: baip-fixture-mkdir@0.5.1: Dependency with a known vulnerability, acme-incidents, package-lock.json',
+    ]);
+    const deprecated = items('Deprecated dependency');
+    expect(deprecated).toEqual([
+      {
+        heading: 'baip-fixture-legacy-http@1.9.3: Deprecated dependency',
+        name: 'Medium: baip-fixture-legacy-http@1.9.3: Deprecated dependency, acme-incidents, package-lock.json',
+      },
+      {
+        heading: 'baip-fixture-mkdir@0.5.1: Deprecated dependency',
+        name: 'Low: baip-fixture-mkdir@0.5.1: Deprecated dependency, acme-incidents, package-lock.json',
+      },
+    ]);
+    // Every other finding is called by its title alone, as before.
+    const unchecked = items('Some packages of the npm lockfiles were not checked');
+    expect(unchecked).toEqual([
+      {
+        heading: 'Some packages of the npm lockfiles were not checked',
+        name: 'Info: Some packages of the npm lockfiles were not checked, acme-incidents',
+      },
+    ]);
+    // Over the whole report: the eight findings of the two package rules, and no other.
+    const shown = [...document.querySelectorAll('ui5-li-custom .finding-header ui5-title')].map(
+      (title) => title.textContent,
+    );
+    const expected = projectSample.findings.map((finding) => {
+      const evidence = finding.evidence as Record<string, unknown>;
+      return finding.id === 'DEP_KNOWN_CVE' || finding.id === 'DEP_DEPRECATED'
+        ? `${String(evidence.package)}@${String(evidence.version)}: ${finding.title}`
+        : finding.title;
+    });
+    expect([...shown].sort()).toEqual([...expected].sort());
+    expect(
+      expected.filter((heading, index) => heading !== projectSample.findings[index]!.title),
+    ).toHaveLength(8);
+  });
+
+  it('calls a finding by its title alone when it is not about one package version', () => {
+    const [known] = projectSample.findings.filter((f) => f.id === 'DEP_KNOWN_CVE');
+    const finding = known as unknown as Finding;
+    expect(findingHeading(finding)).toBe(
+      '@baip-fixture/odata@3.1.0: Dependency with a known vulnerability',
+    );
+    // A package rule whose evidence does not name both as text: nothing is made up.
+    for (const evidence of [
+      { ...finding.evidence, package: undefined },
+      { ...finding.evidence, version: null },
+      { ...finding.evidence, package: 7 },
+      { ...finding.evidence, version: ['3.1.0'] },
+      {},
+    ]) {
+      expect(findingHeading({ ...finding, evidence })).toBe(finding.title);
+    }
+    // Another rule, whatever its evidence holds.
+    expect(findingHeading({ ...finding, id: 'DEP_NOT_CHECKED' })).toBe(finding.title);
+    expect(findingHeading({ ...finding, id: 'APP_IDLE' })).toBe(finding.title);
   });
 
   it('shows a deprecation without a message or a latest version: nothing is made up for them', async () => {

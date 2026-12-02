@@ -8,6 +8,7 @@ import { toReportData } from '../../src/reporters/reportData.js';
 import { renderSarif } from '../../src/reporters/sarif.js';
 import { scan } from '../../src/scan.js';
 import { scanProject } from '../../src/project.js';
+import { packagesToLookUp } from '../../src/dependencyCheck.js';
 import { type Analyzer, ruleHelpUri } from '../../src/analyzers/types.js';
 import { analyze, reanalyze } from '../../src/analyzers/index.js';
 import { projectFinding } from '../../src/analyzers/project/support.js';
@@ -531,7 +532,7 @@ describe('the count of the packages a lookup asked about', () => {
     expect(snapshot.options.dependencyCheck).toBe(true);
     const kept = snapshot.raw.projects[0]?.dependencies?.packages ?? [];
     expect(kept).toHaveLength(9);
-    expect(toReportData(snapshot).summary.packagesLookedUp).toBe(9);
+    expect(toReportData(snapshot).summary.packagesToLookUp).toBe(9);
   });
 
   it('counts a package version once, however many projects and lockfiles hold it', async () => {
@@ -539,7 +540,33 @@ describe('the count of the packages a lookup asked about', () => {
     const [project] = snapshot.raw.projects;
     const twin = { ...project!, id: 'acme-twin' };
     const twice = { ...snapshot, raw: { ...snapshot.raw, projects: [project!, twin] } };
-    expect(toReportData(twice).summary.packagesLookedUp).toBe(9);
+    expect(toReportData(twice).summary.packagesToLookUp).toBe(9);
+  });
+
+  it('is the length of the list the lookup itself asks about', async () => {
+    const snapshot = await sample();
+    const [project] = snapshot.raw.projects;
+    const packages = project!.dependencies!.packages;
+    // A second project that shares some packages, adds a version of its own and repeats one.
+    const other = {
+      ...project!,
+      id: 'acme-other',
+      dependencies: {
+        ...project!.dependencies!,
+        packages: [
+          ...packages.slice(0, 4),
+          { ...packages[0]!, version: '99.0.1' },
+          { ...packages[0]!, version: '99.0.1' },
+        ],
+      },
+    };
+    for (const projects of [[project!], [project!, other], [other], []]) {
+      const scanned = { ...snapshot, raw: { ...snapshot.raw, projects } };
+      expect(toReportData(scanned).summary.packagesToLookUp).toBe(
+        packagesToLookUp(projects).length,
+      );
+    }
+    expect(packagesToLookUp([project!, other])).toHaveLength(10);
   });
 
   it('is zero when no package was kept: the checks ran, and nothing was asked', async () => {
@@ -551,16 +578,16 @@ describe('the count of the packages a lookup asked about', () => {
       { ...project!, dependencies: null },
     ]) {
       const none = { ...snapshot, raw: { ...snapshot.raw, projects: [emptied] } };
-      expect(toReportData(none).summary.packagesLookedUp).toBe(0);
+      expect(toReportData(none).summary.packagesToLookUp).toBe(0);
     }
   });
 
   it('is not there when the lookup was off, for a project and for a landscape', async () => {
     const snapshot = await sample();
     const off = { ...snapshot, options: { ...snapshot.options, dependencyCheck: false } };
-    expect(toReportData(off).summary).not.toHaveProperty('packagesLookedUp');
-    expect(renderJsonSummary(toReportData(off))).not.toContain('packagesLookedUp');
-    expect((await acmeReport()).summary).not.toHaveProperty('packagesLookedUp');
+    expect(toReportData(off).summary).not.toHaveProperty('packagesToLookUp');
+    expect(renderJsonSummary(toReportData(off))).not.toContain('packagesToLookUp');
+    expect((await acmeReport()).summary).not.toHaveProperty('packagesToLookUp');
   });
 
   it('is a number and nothing else: the summary names no package', async () => {

@@ -106,7 +106,7 @@ describe('DEP_NOT_CHECKED', () => {
       'excluded',
       'invalid',
       'lockfilesNotRead',
-      'checked',
+      'kept',
     ]);
     expect(finding.evidence).toEqual({
       subject: 'dependencies',
@@ -119,7 +119,7 @@ describe('DEP_NOT_CHECKED', () => {
       excluded: 5,
       invalid: 1,
       lockfilesNotRead: 0,
-      checked: 45,
+      kept: 45,
     });
     expect('location' in finding).toBe(false);
     expect(FindingSchema.safeParse(finding).success).toBe(true);
@@ -155,7 +155,7 @@ describe('DEP_NOT_CHECKED', () => {
       ...ZERO,
       [reason]: 1,
       lockfilesNotRead: 0,
-      checked: 3,
+      kept: 3,
     });
   });
 
@@ -167,7 +167,7 @@ describe('DEP_NOT_CHECKED', () => {
       }),
     );
     expect(findings.map((f) => f.evidence)).toEqual([
-      { subject: 'dependencies', ...ZERO, link: 4, git: 1, lockfilesNotRead: 0, checked: 3 },
+      { subject: 'dependencies', ...ZERO, link: 4, git: 1, lockfilesNotRead: 0, kept: 3 },
     ]);
   });
 
@@ -180,7 +180,7 @@ describe('DEP_NOT_CHECKED', () => {
       }),
     );
     expect(findings.map((f) => f.evidence)).toEqual([
-      { subject: 'dependencies', ...ZERO, lockfilesNotRead: 2, checked: 9 },
+      { subject: 'dependencies', ...ZERO, lockfilesNotRead: 2, kept: 9 },
     ]);
   });
 
@@ -198,7 +198,7 @@ describe('DEP_NOT_CHECKED', () => {
         ),
       );
       expect(findings.map((f) => f.evidence)).toEqual([
-        { subject: 'dependencies', ...ZERO, lockfilesNotRead: 2, checked: 2 },
+        { subject: 'dependencies', ...ZERO, lockfilesNotRead: 2, kept: 2 },
       ]);
     },
   );
@@ -276,7 +276,7 @@ describe('DEP_NOT_CHECKED', () => {
       ),
     );
     expect(
-      findings.map((f) => [f.app.name, f.evidence.git, f.evidence.link, f.evidence.checked]),
+      findings.map((f) => [f.app.name, f.evidence.git, f.evidence.link, f.evidence.kept]),
     ).toEqual([
       ['one', 2, 0, 1],
       ['two', 1, 2, 0],
@@ -457,7 +457,7 @@ describe('DEP_NOT_CHECKED', () => {
       git: 25,
       excluded: 25,
       lockfilesNotRead: 28,
-      checked: 30,
+      kept: 30,
     });
     expect('location' in findings[0]!).toBe(false);
   });

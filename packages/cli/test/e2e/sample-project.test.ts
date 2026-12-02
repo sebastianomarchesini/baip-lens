@@ -115,7 +115,7 @@ describe('sample project data', () => {
     // names the two sources only when there was one.
     const kept = snapshot.raw.projects.flatMap((project) => project.dependencies?.packages ?? []);
     expect(kept.length).toBeGreaterThan(0);
-    expect(toReportData(snapshot).summary.packagesLookedUp).toBe(
+    expect(toReportData(snapshot).summary.packagesToLookUp).toBe(
       new Set(kept.map((item) => `${item.name}@${item.version}`)).size,
     );
 

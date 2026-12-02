@@ -1991,7 +1991,7 @@ describe('baip-lens project --cf and the npm lockfiles of a deployed app', () =>
       'Read 1 npm lockfile(s): 3 package(s) from the public npm registry, 1 other package(s) not checked\n',
     );
     const findings = await dependencyFindings(r.outDir);
-    expect(findings.map((f) => [f.id, f.evidence.otherRegistry, f.evidence.checked])).toEqual([
+    expect(findings.map((f) => [f.id, f.evidence.otherRegistry, f.evidence.kept])).toEqual([
       ['DEP_NOT_CHECKED', 1, 3],
     ]);
     await expectNothingLeaked(r);
@@ -2073,7 +2073,7 @@ describe('baip-lens project --cf and the npm lockfiles of a deployed app', () =>
       expect(asked).toContain(`OPEN ${HIDDEN}`);
     }
     const findings = await dependencyFindings(r.outDir);
-    expect(findings.map((f) => [f.id, f.app.guid, f.evidence.checked])).toEqual([
+    expect(findings.map((f) => [f.id, f.app.guid, f.evidence.kept])).toEqual([
       ['DEP_NOT_CHECKED', 'project:acme-router', 2],
       ['DEP_NOT_CHECKED', 'project:acme-srv', 4],
     ]);
@@ -2808,7 +2808,7 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
     }
     expect(`${r.out}${r.err}`).not.toMatch(/odata|baip-fixture-merge|@baip-fixture/i);
     const [notChecked] = await dependencyFindings(r.outDir);
-    expect(notChecked?.evidence).toMatchObject({ excluded: 2, checked: 2 });
+    expect(notChecked?.evidence).toMatchObject({ excluded: 2, kept: 2 });
   });
 
   it('adds the lists up when --dependency-exclude is given twice: neither is dropped', async () => {

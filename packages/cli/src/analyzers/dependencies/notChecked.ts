@@ -125,7 +125,7 @@ function findingFor(context: AnalyzerContext, project: RawProject): Finding | un
     evidence: {
       ...counts,
       lockfilesNotRead: notRead,
-      checked: project.dependencies.packages.length,
+      kept: project.dependencies.packages.length,
     },
     remediation: REMEDIATION,
     references: [...REFERENCES],
