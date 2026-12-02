@@ -1,6 +1,7 @@
 import { type CheckDefinition, type CheckRecorder, COLLECTOR_CHECKS } from './checks.js';
 import { type DeprecationResult, collectDeprecations } from './collectors/deprecations.js';
 import { type OsvTables, type PackageRef, collectOsv, distinctPackages } from './collectors/osv.js';
+import { LookupWaitError, MAX_WAIT_MS } from './collectors/packageLookup.js';
 import { type FetchLike, HttpClient } from './http/httpClient.js';
 import { NPM_REGISTRY_HOST, NpmRegistryClient } from './http/npmRegistryClient.js';
 import { OSV_HOST, OsvClient } from './http/osvClient.js';
@@ -31,6 +32,10 @@ import type { DependencyLookup, DependencyTables } from './project.js';
  *
  * The two sources are asked one after the other and fail independently: each
  * has a check of its own, and stores all of its answers or none of them.
+ *
+ * Neither can hold the scan for long: the waits a source asks for are added
+ * up, and above `MAX_WAIT_MS` its lookup ends as one that could not be made
+ * (`SourceWaits`).
  */
 
 export interface DependencyLookupOptions {
@@ -39,7 +44,10 @@ export interface DependencyLookupOptions {
   userAgent: string;
   /** Injected in tests; defaults to the global fetch. */
   fetch?: FetchLike;
-  /** Injected in tests to skip retry backoff; defaults to a real timer. */
+  /**
+   * Injected in tests to skip the waits between two tries; defaults to a real
+   * timer. Whatever it is, the waits a source asks for are counted and bounded.
+   */
   sleep?: (ms: number) => Promise<void>;
   /** Progress and notices, one line each. */
   log?: (message: string) => void;
@@ -49,12 +57,53 @@ export interface DependencyLookupOptions {
 const CONCURRENCY = 8;
 /**
  * A request is tried again at most twice: after a network error, or after an
- * answer its client repeats (api.osv.dev: 429, 500, 502, 503 or 504, the
- * default of the HTTP client; registry.npmjs.org: a 429 or any 5xx).
+ * answer both clients repeat, a 429 or any 5xx (`REPEATED_STATUS` in
+ * `http/retryStatus.ts`).
  */
 const MAX_RETRIES = 2;
 /** For one advisory or one version of a package; a batch query has its own, longer time (`osvClient.ts`). */
 const TIMEOUT_MS = 20_000;
+
+type Sleep = (ms: number) => Promise<void>;
+
+const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The waits of the source that is being asked. Every wait the HTTP client
+ * asks for goes through here: the pause after a failed try, the time a
+ * `Retry-After` header names (up to two minutes each), the pacing when
+ * rate-limit headers show a low budget (up to ten seconds each). They are
+ * added up, and a wait that would take the sum above `MAX_WAIT_MS` is not
+ * made: it fails with a `LookupWaitError`, which ends the request that asked
+ * for it and, through its collector, the lookup on that source. Once a wait
+ * was refused every later one is refused at once, so the requests in flight
+ * end at their next wait; a wait that has begun is not cut short.
+ *
+ * The sum is of the waits, not of the time on a clock: with eight requests
+ * in flight that each wait two minutes, the bound is reached in less.
+ */
+class SourceWaits {
+  private waited = 0;
+  private refused = false;
+
+  constructor(private readonly sleep: Sleep) {}
+
+  /** The next source is asked: it starts at zero, whatever the one before it made the lookup wait. */
+  begin(): void {
+    this.waited = 0;
+    this.refused = false;
+  }
+
+  readonly wait: Sleep = (ms) => {
+    const asked = Number.isFinite(ms) && ms > 0 ? ms : 0;
+    if (this.refused || this.waited + asked > MAX_WAIT_MS) {
+      this.refused = true;
+      return Promise.reject(new LookupWaitError());
+    }
+    this.waited += asked;
+    return this.sleep(asked);
+  };
+}
 
 /** The checks of the lookup, in the order they are recorded and the sources are asked. */
 const CHECKS = [COLLECTOR_CHECKS.osv, COLLECTOR_CHECKS.npmDeprecations] as const;
@@ -87,11 +136,14 @@ interface Asking {
   packages: readonly PackageRef[];
   recorder: CheckRecorder;
   http: HttpClient;
+  /** The waits of `http`, which each source begins anew. */
+  waits: SourceWaits;
   log: (message: string) => void;
 }
 
 /** The known vulnerabilities of the packages, or nothing of them when OSV.dev could not be asked. */
-async function askOsv({ packages, recorder, http, log }: Asking): Promise<OsvTables> {
+async function askOsv({ packages, recorder, http, waits, log }: Asking): Promise<OsvTables> {
+  waits.begin();
   const tables: OsvTables | undefined = await recorder.run(COLLECTOR_CHECKS.osv, () =>
     collectOsv(new OsvClient(http), packages, { concurrency: CONCURRENCY }),
   );
@@ -104,7 +156,14 @@ async function askOsv({ packages, recorder, http, log }: Asking): Promise<OsvTab
 }
 
 /** The deprecated versions among the packages, or nothing of them when the registry could not be asked. */
-async function askRegistry({ packages, recorder, http, log }: Asking): Promise<RawDeprecation[]> {
+async function askRegistry({
+  packages,
+  recorder,
+  http,
+  waits,
+  log,
+}: Asking): Promise<RawDeprecation[]> {
+  waits.begin();
   const found: DeprecationResult | undefined = await recorder.run(
     COLLECTOR_CHECKS.npmDeprecations,
     () =>
@@ -152,6 +211,7 @@ async function lookUp(
       'only their names and versions are sent (--no-dependency-check turns this off, ' +
       '--dependency-exclude holds packages back)',
   );
+  const waits = new SourceWaits(options.sleep ?? realSleep);
   const http = new HttpClient({
     // The fixed public sources only: no CF API, no host that may receive a credential.
     policy: new EgressPolicy(),
@@ -160,11 +220,12 @@ async function lookUp(
     concurrency: CONCURRENCY,
     maxRetries: MAX_RETRIES,
     timeoutMs: TIMEOUT_MS,
-    ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+    // Every wait of the client is counted for the source that is being asked.
+    sleep: waits.wait,
   });
-  const asking: Asking = { packages, recorder, http, log };
-  // One source after the other, each with its own check: what one of them could not answer
-  // takes nothing from the other.
+  const asking: Asking = { packages, recorder, http, waits, log };
+  // One source after the other, each with its own check and its own waits: what one of
+  // them could not answer, or made the lookup wait, takes nothing from the other.
   const tables = await askOsv(asking);
   const deprecations = await askRegistry(asking);
   return { ...tables, deprecations };

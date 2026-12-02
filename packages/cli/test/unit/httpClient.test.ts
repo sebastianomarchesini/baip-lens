@@ -231,6 +231,82 @@ describe('HttpClient', () => {
     });
   });
 
+  /*
+   * A caller can hand the client a sleep that refuses to wait (the dependency
+   * lookup does, once a source has made it wait too long). The refusal ends
+   * the request as it is, and the request gives its place back.
+   */
+  describe('a wait that the sleep refuses', () => {
+    const url = new URL('/v3/apps', api);
+    const refusal = new Error('no more waiting');
+    const now = 1_000_000_000_000;
+    const lowBudget = {
+      'x-ratelimit-limit': '1000',
+      'x-ratelimit-remaining': '10',
+      'x-ratelimit-reset': String(now / 1000 + 40),
+    };
+    /** An answer that breaks off after its first bytes. */
+    const brokenBody = (): Response =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"resources":['));
+          },
+          pull(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        }),
+      );
+    /** What the first request is answered with, and whether the wait comes before the request after it. */
+    const cases: [string, () => Response, 'retry' | 'pacing'][] = [
+      [
+        'the pause after a connection that failed',
+        () => {
+          throw new TypeError('fetch failed');
+        },
+        'retry',
+      ],
+      ['the pause after a 503', () => jsonResponse({}, 503), 'retry'],
+      [
+        'the time a Retry-After asks for',
+        () => jsonResponse({}, 429, { 'retry-after': '7' }),
+        'retry',
+      ],
+      ['the pause after an answer that broke off', brokenBody, 'retry'],
+      [
+        'the pacing before a request when the budget is low',
+        () => jsonResponse({}, 200, lowBudget),
+        'pacing',
+      ],
+    ];
+
+    it.each(cases)(
+      'ends the request with the error of the sleep, and frees its place: %s',
+      async (_name, first, wait) => {
+        let refusing = true;
+        const sleep = vi.fn((): Promise<void> =>
+          refusing ? Promise.reject(refusal) : Promise.resolve(),
+        );
+        const fake = new FakeFetch()
+          .on('GET', 'api.cf.example.org/v3/apps', first, 1)
+          .on('GET', 'api.cf.example.org/v3/apps', () => jsonResponse({ ok: true }));
+        // One request at a time: a place that was not given back would hold the next one for ever.
+        const http = client(fake, { sleep, concurrency: 1, maxRetries: 2, now: () => now });
+        // The pacing is asked for by the request after the one whose answer showed the budget.
+        if (wait === 'pacing') await http.request({ url });
+        // The error as it was thrown, not wrapped as a network error; and nothing is sent after it.
+        await expect(http.request({ url })).rejects.toBe(refusal);
+        expect(sleep).toHaveBeenCalledTimes(1);
+        expect(fake.calls).toHaveLength(1);
+        refusing = false;
+        const next = await http.request({ url });
+        expect(next.status).toBe(200);
+        expect(fake.calls).toHaveLength(2);
+      },
+      5_000,
+    );
+  });
+
   it('cuts off bodies above the size limit', async () => {
     const fake = new FakeFetch().on(
       'GET',

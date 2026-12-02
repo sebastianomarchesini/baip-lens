@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CheckRecorder, COLLECTOR_CHECKS } from '../../src/checks.js';
 import { createDependencyLookup, packagesToLookUp } from '../../src/dependencyCheck.js';
 import type { RawProject } from '../../src/model/raw.js';
-import { SnapshotSchema } from '../../src/model/snapshot.js';
+import { type Snapshot, SnapshotSchema } from '../../src/model/snapshot.js';
 import { type ProjectCollection, projectSnapshot } from '../../src/project.js';
 import {
   OSV_HOST,
@@ -26,7 +26,7 @@ import {
   scriptRegistry,
   sentQueries,
 } from '../support/dependencyScript.js';
-import { FakeFetch, jsonResponse } from '../support/fakeFetch.js';
+import { FakeFetch, type RecordedCall, jsonResponse } from '../support/fakeFetch.js';
 import {
   dependencies,
   lockedPackage,
@@ -716,6 +716,327 @@ describe('the two sources of the lookup', () => {
     expect(tables.vulnerablePackages).toEqual([VULNERABLE_MERGE]);
     expect(osvCheck(run)?.status).toBe('ran');
   }, 60_000);
+});
+
+/*
+ * A source that answers, but only after it made the lookup wait: with one
+ * request per package, a registry that throttles every request and then
+ * answers it would hold a scan for hours. The waits a source asks for are
+ * added up, and above ten minutes its lookup ends as one that could not be
+ * made. The sleep of these tests only adds up, so no test waits.
+ */
+describe('a source that makes the lookup wait', () => {
+  const NOW = new Date('2026-09-29T00:00:00.000Z');
+  const TEN_MINUTES = 10 * 60_000;
+  const REGISTRY_WAITED = 'registry.npmjs.org made the lookup wait more than 10 minutes in total';
+  const OSV_WAITED = 'api.osv.dev made the lookup wait more than 10 minutes in total';
+  const VULNERABLE_MERGE = {
+    name: 'baip-fixture-merge',
+    version: '4.17.20',
+    advisories: [{ id: A1, fixed: ['4.17.21'] }],
+  };
+  const sum = (waits: readonly number[]): number => waits.reduce((all, ms) => all + ms, 0);
+  const isRegistry = (call: RecordedCall): boolean => call.url.host === REGISTRY_HOST;
+  const isAdvisory = (call: RecordedCall): boolean =>
+    call.url.host === OSV_HOST && call.method === 'GET';
+
+  /** `count` packages with invented names, in one project. */
+  function bulk(count: number): RawProject {
+    return projectWith(
+      'bulk',
+      ...Array.from({ length: count }, (_, i): [string, string] => [
+        `baip-bulk-${String(i).padStart(4, '0')}`,
+        '1.0.0',
+      ]),
+    );
+  }
+
+  /** "Too many requests", to be asked again after `seconds`; what it says besides must go nowhere. */
+  const slowDown = (seconds: number) => (): Response =>
+    new Response('{"error":"POISON_throttle_body"}', {
+      status: 429,
+      headers: { 'retry-after': String(seconds), 'x-throttle': 'POISON_throttle_header' },
+    });
+
+  /**
+   * `source` behind a throttle: a request `slow` names is first answered by
+   * `refusal`, and as `source` answers it when it is made again. Every other
+   * request goes straight to `source`.
+   */
+  function throttled(
+    source: FakeFetch,
+    slow: (call: RecordedCall) => boolean,
+    refusal: (call: RecordedCall) => Response,
+  ): FakeFetch {
+    const refused = new Set<string>();
+    const respond = (call: RecordedCall): Response | Promise<Response> => {
+      const key = `${call.method} ${call.url.href} ${call.body ?? ''}`;
+      if (slow(call) && !refused.has(key)) {
+        refused.add(key);
+        return refusal(call);
+      }
+      return source.fetch(call.url, {
+        method: call.method,
+        headers: call.headers,
+        body: call.body,
+      });
+    };
+    return new FakeFetch().on('GET', () => true, respond).on('POST', () => true, respond);
+  }
+
+  interface Waited {
+    snapshot: Snapshot;
+    /** Every wait that was made, in milliseconds, in the order they were asked for. */
+    waits: number[];
+    log: string[];
+  }
+
+  /** A project scan of `projects` whose lookup runs on `fake`, with a sleep that only adds up. */
+  async function scanOn(fake: FakeFetch, projects: RawProject[]): Promise<Waited> {
+    const waits: number[] = [];
+    const log: string[] = [];
+    const snapshot = await projectSnapshot(() => Promise.resolve({ projects, notRead: [] }), {
+      check: COLLECTOR_CHECKS.project,
+      now: () => NOW,
+      log: (line) => log.push(line),
+      lookup: createDependencyLookup({
+        enabled: true,
+        userAgent: 'baip-lens/test',
+        fetch: fake.fetch,
+        sleep: (ms) => {
+          waits.push(ms);
+          return Promise.resolve();
+        },
+        log: (line) => log.push(line),
+      }),
+    });
+    return { snapshot, waits, log };
+  }
+
+  const checkOf = (r: Waited, id: string) => r.snapshot.checks.find((check) => check.id === id);
+  const findingsOf = (r: Waited, id: string) =>
+    r.snapshot.findings.filter((finding) => finding.id === id);
+
+  /** Nothing a server sent is in what the scan stores or says. */
+  function expectNothingOfTheServer(r: Waited): void {
+    const said = `${JSON.stringify(r.snapshot)}\n${r.log.join('\n')}`;
+    for (const never of ['POISON', 'throttle', 'retry-after', 'Too Many']) {
+      expect(said, never).not.toContain(never);
+    }
+  }
+
+  it('gives a registry that throttles every request ten minutes of waiting, and then skips its check', async () => {
+    // 2,000 packages, each request answered first with "ask again in two minutes", then in
+    // full: waited for to the end, that is more than eight hours with the check as `ran`.
+    const fake = throttled(dependencyFetch({ osv: SCRIPT }), isRegistry, slowDown(120));
+    const r = await scanOn(fake, [SRV, bulk(2_000)]);
+    expect(checkOf(r, 'collect.npm-deprecations')).toEqual({
+      ...REGISTRY_CHECK,
+      status: 'skipped',
+      reasonCode: 'unavailable',
+      reason: REGISTRY_WAITED,
+    });
+    // Five waits of two minutes were made, the fifth up to the bound to the second; the sixth
+    // would have gone past it.
+    expect(r.waits).toEqual([120_000, 120_000, 120_000, 120_000, 120_000]);
+    expect(sum(r.waits)).toBeLessThanOrEqual(TEN_MINUTES);
+    // The five requests that waited were made twice; of the others at most the eight that
+    // were in flight when the next wait was refused. 2,002 versions were to be asked about.
+    expect(registryCalls(fake).length).toBeGreaterThan(5);
+    expect(registryCalls(fake).length).toBeLessThanOrEqual(2 * 5 + 8);
+    // All or nothing: no row of the versions that were answered, and the rule did not run.
+    expect(r.snapshot.raw.deprecations).toEqual([]);
+    expect(checkOf(r, 'rule.DEP_DEPRECATED')).toMatchObject({
+      status: 'skipped',
+      reasonCode: 'dependency_skipped',
+      reason: 'needs collect.npm-deprecations, which did not run',
+    });
+    // The other source was asked before, and answered: its check ran and its rule reports.
+    expect(checkOf(r, 'collect.osv')).toEqual({ ...OSV_CHECK, status: 'ran' });
+    expect(r.snapshot.raw.vulnerablePackages).toEqual([VULNERABLE_MERGE]);
+    expect(checkOf(r, 'rule.DEP_KNOWN_CVE')?.status).toBe('ran');
+    expect(findingsOf(r, 'DEP_KNOWN_CVE').map((finding) => finding.evidence.subject)).toEqual([
+      'baip-fixture-merge@4.17.20',
+    ]);
+    expect(r.log.at(-1)).toBe(`skipped collect.npm-deprecations: ${REGISTRY_WAITED}`);
+    expect(r.log.join('\n')).not.toContain('are deprecated');
+    expectNothingOfTheServer(r);
+    expect(SnapshotSchema.safeParse(r.snapshot).success).toBe(true);
+  }, 30_000);
+
+  it('gives OSV.dev the same, and starts the registry at zero: what one source waited is not counted against the other', async () => {
+    // Twenty packages with an advisory each: the batch is answered at once, every advisory
+    // first with "ask again in two minutes". The registry is slow once, and no more.
+    const ids = Array.from({ length: 20 }, (_, i) => `GHSA-fake-${String(i).padStart(4, '0')}`);
+    const osv: OsvScript = {
+      vulnerable: Object.fromEntries(
+        ids.map((id, i) => [`baip-bulk-${String(i).padStart(4, '0')}@1.0.0`, [id]]),
+      ),
+      advisories: Object.fromEntries(ids.map((id) => [id, { label: 'HIGH' }])),
+    };
+    const first = `https://${REGISTRY_HOST}/@baip-fixture%2fodata/3.1.0`;
+    const fake = throttled(
+      dependencyFetch({ osv, registry: REGISTRY }),
+      (call) => isAdvisory(call) || call.url.href === first,
+      slowDown(120),
+    );
+    const r = await scanOn(fake, [UI, bulk(20)]);
+    expect(checkOf(r, 'collect.osv')).toEqual({
+      ...OSV_CHECK,
+      status: 'skipped',
+      reasonCode: 'unavailable',
+      reason: OSV_WAITED,
+    });
+    expect(r.snapshot.raw.advisories).toEqual([]);
+    expect(r.snapshot.raw.vulnerablePackages).toEqual([]);
+    expect(checkOf(r, 'rule.DEP_KNOWN_CVE')).toMatchObject({
+      status: 'skipped',
+      reasonCode: 'dependency_skipped',
+    });
+    // One batch; five advisories waited for and asked for again, at most eight more in flight.
+    expect(osvCalls(fake).filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(askedAdvisories(fake).length).toBeLessThanOrEqual(2 * 5 + 8);
+    // The registry was made to wait as well, after OSV.dev had used up its ten minutes: the
+    // wait was made, every version was asked about, and the table is complete.
+    expect(r.waits).toEqual([120_000, 120_000, 120_000, 120_000, 120_000, 120_000]);
+    expect(checkOf(r, 'collect.npm-deprecations')).toEqual({ ...REGISTRY_CHECK, status: 'ran' });
+    expect(
+      askedVersions(fake).filter((asked) => asked === '@baip-fixture/odata@3.1.0'),
+    ).toHaveLength(2);
+    expect(new Set(askedVersions(fake)).size).toBe(22);
+    expect(r.snapshot.raw.deprecations).toEqual([DEPRECATED_ODATA]);
+    expect(findingsOf(r, 'DEP_DEPRECATED')).toHaveLength(1);
+    expect(r.log.slice(-2)).toEqual([
+      `skipped collect.osv: ${OSV_WAITED}`,
+      'registry.npmjs.org: 1 of 22 package(s) are deprecated',
+    ]);
+    expectNothingOfTheServer(r);
+  });
+
+  it('counts the pauses that rate-limit headers ask for the same way', async () => {
+    // Every answer is a 200 that says the budget is nearly used up: the client then pauses
+    // before each further request, ten seconds at most.
+    const budget = {
+      'x-ratelimit-limit': '1000',
+      'x-ratelimit-remaining': '1',
+      'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3_600),
+      'x-throttle': 'POISON_throttle_header',
+    };
+    const fake = scriptOsv(new FakeFetch(), SCRIPT).on(
+      'GET',
+      (url) => url.host === REGISTRY_HOST,
+      (call) => {
+        const asked = registryRequest(call.url);
+        return jsonResponse({ version: asked?.version, deprecated: true }, 200, budget);
+      },
+    );
+    const r = await scanOn(fake, [SRV, bulk(300)]);
+    expect(checkOf(r, 'collect.npm-deprecations')).toEqual({
+      ...REGISTRY_CHECK,
+      status: 'skipped',
+      reasonCode: 'unavailable',
+      reason: REGISTRY_WAITED,
+    });
+    // Sixty pauses of ten seconds; the first request had no header to go by.
+    expect(r.waits).toEqual(Array.from({ length: 60 }, () => 10_000));
+    expect(registryCalls(fake).length).toBeGreaterThanOrEqual(61);
+    expect(registryCalls(fake).length).toBeLessThanOrEqual(61 + 8);
+    expect(r.snapshot.raw.deprecations).toEqual([]);
+    expect(checkOf(r, 'collect.osv')?.status).toBe('ran');
+    expect(findingsOf(r, 'DEP_KNOWN_CVE')).toHaveLength(1);
+    expectNothingOfTheServer(r);
+  });
+
+  it('waits for a source that is slow now and then: both checks ran, with everything they were to store', async () => {
+    // The batch fails once and is answered; the advisory and the latest version of the
+    // deprecated package are asked for again after a second; one version breaks off once.
+    let batches = 0;
+    let breaks = 0;
+    const source = dependencyFetch({ osv: SCRIPT, registry: REGISTRY });
+    const fake = new FakeFetch()
+      .on('POST', QUERYBATCH, (call) => {
+        batches += 1;
+        if (batches === 1) return new Response('POISON_throttle_body', { status: 503 });
+        return source.fetch(call.url, { method: 'POST', headers: call.headers, body: call.body });
+      })
+      .on(
+        'GET',
+        (url) => url.pathname === '/baip-fixture-merge/4.17.20',
+        (call) => {
+          breaks += 1;
+          if (breaks === 1) throw unreachable(REGISTRY_HOST);
+          return source.fetch(call.url, { method: 'GET', headers: call.headers });
+        },
+      );
+    const slow = throttled(
+      source,
+      (call) => isAdvisory(call) || call.url.pathname.endsWith('/latest'),
+      slowDown(1),
+    );
+    fake.on(
+      'GET',
+      () => true,
+      (call) => slow.fetch(call.url, { method: 'GET', headers: call.headers }),
+    );
+    const r = await scanOn(fake, [SRV, UI]);
+    expect(checkOf(r, 'collect.osv')).toEqual({ ...OSV_CHECK, status: 'ran' });
+    expect(checkOf(r, 'collect.npm-deprecations')).toEqual({ ...REGISTRY_CHECK, status: 'ran' });
+    expect(r.snapshot.raw.vulnerablePackages).toEqual([VULNERABLE_MERGE]);
+    expect(r.snapshot.raw.advisories.map((row) => row.id)).toEqual([A1]);
+    expect(r.snapshot.raw.deprecations).toEqual([DEPRECATED_ODATA]);
+    // Four waits: two pauses after a failure (between 250 and 500 ms each), two of a second.
+    expect(r.waits).toHaveLength(4);
+    expect(r.waits.filter((ms) => ms === 1_000)).toHaveLength(2);
+    expect(r.waits.filter((ms) => ms >= 250 && ms <= 500)).toHaveLength(2);
+    expect(sum(r.waits)).toBeLessThan(TEN_MINUTES);
+    // The vulnerable package is in both projects, the deprecated one in the second.
+    expect(findingsOf(r, 'DEP_KNOWN_CVE')).toHaveLength(2);
+    expect(findingsOf(r, 'DEP_DEPRECATED')).toHaveLength(1);
+    expect(askedLatest(fake)).toEqual(['@baip-fixture/odata', '@baip-fixture/odata']);
+    expectNothingOfTheServer(r);
+  });
+
+  it('waits on a real timer when it is handed no sleep, and counts a wait of no time as none', async () => {
+    // "Ask again at once", for every request to the registry: four waits of no time at all,
+    // made by the timer the lookup has when a caller gives it none.
+    const fake = throttled(
+      dependencyFetch({ osv: SCRIPT, registry: REGISTRY }),
+      isRegistry,
+      slowDown(0),
+    );
+    const run = scan();
+    const lookup = createDependencyLookup({
+      enabled: true,
+      userAgent: 'baip-lens/test',
+      fetch: fake.fetch,
+      log: (line) => run.log.push(line),
+    });
+    const tables = await lookup.run([SRV, UI], run.recorder);
+    expect(registryCheck(run)).toEqual({ ...REGISTRY_CHECK, status: 'ran' });
+    expect(tables.deprecations).toEqual([DEPRECATED_ODATA]);
+    // Three versions and one latest version, each asked for twice.
+    expect(registryCalls(fake)).toHaveLength(8);
+  });
+
+  it('refuses every wait after one was refused, also one that would have fitted', async () => {
+    // The first six requests are told to wait 110 seconds, the later ones a second. Five waits
+    // are made (550 seconds); the sixth would go past the bound. A second more would not: the
+    // requests in flight that ask for it are refused all the same, so that the lookup ends.
+    let refusals = 0;
+    const fake = throttled(dependencyFetch({ osv: SCRIPT }), isRegistry, () => {
+      refusals += 1;
+      return slowDown(refusals <= 6 ? 110 : 1)();
+    });
+    const r = await scanOn(fake, [SRV, bulk(100)]);
+    expect(checkOf(r, 'collect.npm-deprecations')).toMatchObject({
+      status: 'skipped',
+      reasonCode: 'unavailable',
+      reason: REGISTRY_WAITED,
+    });
+    expect(refusals).toBeGreaterThan(6);
+    expect(r.waits).toEqual([110_000, 110_000, 110_000, 110_000, 110_000]);
+    expect(registryCalls(fake).length).toBeLessThanOrEqual(2 * 5 + 8);
+  });
 });
 
 describe('a project scan that is handed a lookup', () => {

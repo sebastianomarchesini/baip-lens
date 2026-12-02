@@ -213,6 +213,32 @@ describe('baip-lens CLI', () => {
     expect(c.err()).toContain("required option '--path <dir>' not specified");
   });
 
+  it('says in the help of the project command where the names of packages go, and how to keep them back', async () => {
+    const unused = new FakeFetch();
+    const c = capture(unused);
+    expect(await main(['project', '--help'], c.io)).toBe(EXIT.ok);
+    // The help is wrapped to the width of the terminal: the words are what is pinned.
+    const help = c.out().replace(/\s+/g, ' ');
+    // The command says it itself: a project scan is the one that asks somebody else.
+    expect(help).toContain(
+      'the names and versions of its public npm packages are looked up on OSV.dev and the npm registry',
+    );
+    // The switch names both sources it turns off, and the other option is there.
+    expect(help).toContain(
+      '--no-dependency-check do not look up npm packages on OSV.dev and the npm registry',
+    );
+    expect(help).toContain(
+      '--dependency-exclude <list> comma-separated package names or patterns such as @acme/* ' +
+        'that are never looked up and never kept from a lockfile',
+    );
+    expect(c.err()).toBe('');
+    expect(unused.calls).toEqual([]);
+    // The landscape scan looks no package up, and its help does not say so.
+    const scan = capture(unused);
+    expect(await main(['scan', '--help'], scan.io)).toBe(EXIT.ok);
+    expect(scan.out()).not.toMatch(/OSV\.dev|npm registry|dependency/);
+  });
+
   it('exits 1 when findings meet --fail-on', async () => {
     const out = await tmp();
     expect(await main(scanArgs(out, '--fail-on', 'medium'), capture().io)).toBe(EXIT.findings);

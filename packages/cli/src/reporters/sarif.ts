@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { RULE_ID as DEP_DEPRECATED } from '../analyzers/dependencies/deprecated.js';
+import { RULE_ID as DEP_KNOWN_CVE } from '../analyzers/dependencies/knownCve.js';
 import { PROJECT_GUID_PREFIX, findingSubject } from '../analyzers/types.js';
 import type { Finding } from '../model/finding.js';
 import type { Severity } from '../model/severity.js';
@@ -42,6 +44,25 @@ function fingerprint(finding: Finding): string {
   const located = file !== undefined || subject !== '';
   const input = `${finding.id}:${finding.app.guid}` + (located ? `:${file ?? ''}:${subject}` : '');
   return createHash('sha256').update(input).digest('hex');
+}
+
+/** The rules whose findings are each about one version of one package. */
+const PACKAGE_RULES: ReadonlySet<string> = new Set([DEP_KNOWN_CVE, DEP_DEPRECATED]);
+
+/**
+ * What a result says: the title, where, and what to do. The findings of the
+ * two package rules share their title and often their remediation, so a
+ * list of alerts would show the same line for every package; theirs begins
+ * with the package and its version, as the evidence names them. The
+ * fingerprint does not read the message, so an alert keeps its history.
+ */
+function messageText(finding: Finding): string {
+  const text = `${finding.title} (${finding.app.org}/${finding.app.space}/${finding.app.name}). ${finding.remediation}`;
+  const { package: name, version } = finding.evidence;
+  if (!PACKAGE_RULES.has(finding.id) || typeof name !== 'string' || typeof version !== 'string') {
+    return text;
+  }
+  return `${name}@${version}: ${text}`;
 }
 
 /**
@@ -103,9 +124,7 @@ export function renderSarif(data: ReportData): string {
           ruleId: finding.id,
           ruleIndex: ruleIds.indexOf(finding.id),
           level: LEVEL[finding.severity],
-          message: {
-            text: `${finding.title} (${finding.app.org}/${finding.app.space}/${finding.app.name}). ${finding.remediation}`,
-          },
+          message: { text: messageText(finding) },
           locations: [
             {
               physicalLocation: physicalLocation(finding),

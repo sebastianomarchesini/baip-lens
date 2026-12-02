@@ -5,7 +5,7 @@ import { formatDate } from './format';
  * Plain-language phrases per rule, for readers who are not developers.
  * `n` is the number of apps affected for a Cloud Foundry rule and the number
  * of findings for a project rule, where one project yields many findings
- * (one per service, entity, route, ...).
+ * (one per service, entity, route, package, ...).
  */
 const RULE_PHRASES: Record<string, (n: number) => string> = {
   RUNTIME_NODE_EOL: (n) =>
@@ -17,7 +17,7 @@ const RULE_PHRASES: Record<string, (n: number) => string> = {
   APP_NO_RECENT_DEPLOY: (n) => `${n} ${have(n)} not been deployed in over a year`,
   UI5_OUT_OF_MAINTENANCE: (n) => `${n} ${use(n)} a SAPUI5 version that is out of maintenance`,
   SAP_PKG_OUTDATED: (n) => `${n} ${use(n)} outdated SAP libraries`,
-  DEP_KNOWN_CVE: (n) => `${n} ${use(n)} a library with a known vulnerability`,
+  DEP_KNOWN_CVE: (n) => `${count(n, 'npm package')} ${have(n)} a known vulnerability`,
   ENV_SECRET_PLAINTEXT: (n) => `${n} ${have(n)} environment variable names that look like secrets`,
   CAP_MOCKED_AUTH_IN_PROD: (n) =>
     `mocked authentication is configured for production${inProjects(n)}`,
@@ -162,21 +162,73 @@ export function startHereSentences(data: ReportData): string[] {
   const skipped = data.checks.filter((check) => check.status === 'skipped');
   if (skipped.length > 0) {
     const checks = `${skipped.length} check${skipped.length === 1 ? '' : 's'}`;
+    // Why they did not run is said the same way for both kinds of scan: a check that was
+    // turned off on purpose never reads as one that could not run.
     sentences.push(
-      project
-        ? `${checks} could not run, so some things were not looked at. That is not a problem with your project.`
-        : `${checks} ${skippedPhrase(skipped)}, so some things were not looked at. That is not a problem with your apps.`,
+      `${checks} ${skippedPhrase(skipped)}, so some things were not looked at. ` +
+        `That is not a problem with your ${project ? 'project' : 'apps'}.`,
     );
   }
   sentences.push(
     project
-      ? data.options.dependencyCheck
-        ? // The lookup of the npm packages is the one thing a project scan asks anybody else.
-          'Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on OSV.dev and the npm registry.'
-        : 'Nothing in your project was changed: this scan only read files in the project folder.'
+      ? projectReadSentence(data)
       : 'Nothing in your account was changed: this scan only read information.',
   );
   return sentences;
+}
+
+/**
+ * The two sources a project scan asks about its public npm packages, each
+ * with the check that records the lookup and the name a reader knows it by.
+ */
+const LOOKUP_SOURCES = [
+  { check: 'collect.osv', name: 'OSV.dev' },
+  { check: 'collect.npm-deprecations', name: 'the npm registry' },
+] as const;
+
+/** A lookup that was skipped for one of these reasons made no request. */
+const NOT_ASKED: readonly (string | undefined)[] = ['disabled', 'dependency_skipped'];
+
+/**
+ * The sources this scan asked, by name. A source counts as asked when the
+ * lookup was on and the report holds the check of that source, unless the
+ * check was skipped before any request: turned off, or left out because the
+ * lockfiles were not read. A check skipped for another reason (the source
+ * could not be reached, or sent something unexpected) was asked: names may
+ * have been sent. A report written before a source was built has no check
+ * for it, and that source is not named.
+ */
+function sourcesAsked(data: ReportData): string[] {
+  if (!data.options.dependencyCheck) return [];
+  return LOOKUP_SOURCES.filter(({ check }) =>
+    data.checks.some(
+      (c) => c.id === check && !(c.status === 'skipped' && NOT_ASKED.includes(c.reasonCode)),
+    ),
+  ).map(({ name }) => name);
+}
+
+/**
+ * What a project scan did, as the last sentence: it read files, and it looked
+ * packages up when it did. The files are those of a folder for
+ * `project --path`, and those of the deployed app or apps for `project --cf`,
+ * which reads them through a CF API (the scope then names the endpoint).
+ */
+function projectReadSentence(data: ReportData): string {
+  const several = (data.scope.projects?.length ?? 0) > 1;
+  const deployed = data.scope.apiEndpoint !== undefined;
+  const ofApps = `files of the deployed ${several ? 'apps' : 'app'}`;
+  const asked = sourcesAsked(data);
+  if (asked.length === 0) {
+    const files = deployed ? ofApps : 'files in the project folder';
+    return `Nothing in your project was changed: this scan only read ${files}.`;
+  }
+  // The lookup of the npm packages is the one thing a project scan asks anybody else.
+  const files = deployed ? ofApps : 'files of the project';
+  const whose = deployed && several ? 'their' : 'its';
+  return (
+    `Nothing in your project was changed: this scan read ${files} and looked ${whose} ` +
+    `public npm packages up on ${asked.join(' and ')}.`
+  );
 }
 
 /**

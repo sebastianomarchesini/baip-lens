@@ -100,7 +100,7 @@ describe('startHereSentences', () => {
     const s = startHereSentences(project);
     expect(s).toEqual([
       'The project acme-incidents was scanned on Sep 29, 2026.',
-      '26 findings need attention: 6 use a library with a known vulnerability; 3 pages load SAPUI5 from an external CDN without integrity protection; 2 seed data columns contain card numbers, IBANs or secrets.',
+      '26 findings need attention: 6 npm packages have a known vulnerability; 3 pages load SAPUI5 from an external CDN without integrity protection; 2 seed data columns contain card numbers, IBANs or secrets.',
       'Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on OSV.dev and the npm registry.',
     ]);
   });
@@ -132,7 +132,7 @@ describe('startHereSentences', () => {
       '2 findings need attention: 2 services are open to every authenticated user.',
     );
     expect(s[2]).toBe(
-      '1 check could not run, so some things were not looked at. That is not a problem with your project.',
+      '1 check did not run, so some things were not looked at. That is not a problem with your project.',
     );
   });
 
@@ -148,6 +148,24 @@ describe('startHereSentences', () => {
       // The fallback wording quotes the rule title; a phrase never does.
       expect(s[1]).not.toContain(`"${rule.title}"`);
     }
+  });
+
+  it('counts the vulnerable packages, one per finding, in words that fit one and many', () => {
+    const vulnerable = project.findings.filter((f) => f.id === 'DEP_KNOWN_CVE');
+    expect(vulnerable).toHaveLength(6);
+    expect(startHereSentences({ ...project, findings: vulnerable })[1]).toBe(
+      '6 findings need attention: 6 npm packages have a known vulnerability.',
+    );
+    expect(startHereSentences({ ...project, findings: vulnerable.slice(0, 1) })[1]).toBe(
+      '1 finding needs attention: 1 npm package has a known vulnerability.',
+    );
+    // Worded like the rule next to it: both count packages.
+    const both = project.findings.filter(
+      (f) => f.id === 'DEP_KNOWN_CVE' || f.id === 'DEP_DEPRECATED',
+    );
+    expect(startHereSentences({ ...project, findings: both })[1]).toBe(
+      '8 findings need attention: 6 npm packages have a known vulnerability; 2 npm packages are deprecated.',
+    );
   });
 
   it('counts the deprecated packages, one per finding', () => {
@@ -195,5 +213,230 @@ describe('startHereSentences', () => {
       rules: [...data.rules, { ...data.rules[0]!, id: 'SOMETHING_NEW', title: 'Something new' }],
     });
     expect(s).toContain('1 app needs attention: 1 has "Something new".');
+  });
+});
+
+/*
+ * What a project scan says it did. The lookup of the public npm packages is
+ * the one thing such a scan asks anybody else, so the last sentence names the
+ * sources that were asked, and only those: it is built from the checks the
+ * report holds.
+ */
+describe('what a project scan says it did', () => {
+  const OSV = 'collect.osv';
+  const REGISTRY = 'collect.npm-deprecations';
+  /** How the report holds the check of a source: it ran, it was skipped for a reason, or it is not there. */
+  type Lookup = 'ran' | SkipReasonCode | null;
+
+  /** The project sample with the two checks of the lookup as given. */
+  function looking(osv: Lookup, registry: Lookup, base: ReportData = project): ReportData {
+    const as: Record<string, Lookup> = { [OSV]: osv, [REGISTRY]: registry };
+    const checks = base.checks
+      .filter((check) => as[check.id] !== null)
+      .map((check) => {
+        const lookup = as[check.id];
+        return lookup === undefined || lookup === null || lookup === 'ran'
+          ? check
+          : { ...check, status: 'skipped' as const, reason: 'test', reasonCode: lookup };
+      });
+    return { ...base, checks };
+  }
+
+  /** The same report as `project --cf` writes it for these apps: read through a CF API. */
+  function deployed(data: ReportData, ...apps: string[]): ReportData {
+    const scope = { ...data.scope, apiEndpoint: 'https://api.cf.example.org', projects: apps };
+    return { ...data, scope };
+  }
+
+  const last = (data: ReportData): string => startHereSentences(data).at(-1) ?? '';
+  const FILES_ONLY =
+    'Nothing in your project was changed: this scan only read files in the project folder.';
+  const asked = (sources: string): string =>
+    `Nothing in your project was changed: this scan read files of the project and looked its public npm packages up on ${sources}.`;
+
+  it('has both checks of the lookup in the sample, and both ran', () => {
+    expect(project.options.dependencyCheck).toBe(true);
+    expect(
+      project.checks.filter((c) => c.id === OSV || c.id === REGISTRY).map((c) => c.status),
+    ).toEqual(['ran', 'ran']);
+    expect(project.scope.apiEndpoint).toBeUndefined();
+  });
+
+  it('names both sources when both were asked', () => {
+    expect(last(looking('ran', 'ran'))).toBe(asked('OSV.dev and the npm registry'));
+  });
+
+  it('names OSV.dev alone for a report written before the npm registry was asked', () => {
+    // The lookup was on, and the report has the check of one source only.
+    const before = looking('ran', null);
+    expect(before.checks.some((check) => check.id === REGISTRY)).toBe(false);
+    expect(before.options.dependencyCheck).toBe(true);
+    expect(last(before)).toBe(asked('OSV.dev'));
+  });
+
+  it('names the npm registry alone when only its check is there', () => {
+    expect(last(looking(null, 'ran'))).toBe(asked('the npm registry'));
+  });
+
+  it.each(['unavailable', 'error'] as const)(
+    'names a source that was asked and did not answer (%s): names may have been sent',
+    (code) => {
+      expect(last(looking(code, 'ran'))).toBe(asked('OSV.dev and the npm registry'));
+      expect(last(looking('ran', code))).toBe(asked('OSV.dev and the npm registry'));
+      expect(last(looking(code, code))).toBe(asked('OSV.dev and the npm registry'));
+      expect(last(looking(code, null))).toBe(asked('OSV.dev'));
+    },
+  );
+
+  it.each(['disabled', 'dependency_skipped'] as const)(
+    'does not name a source whose lookup was skipped before any request (%s)',
+    (code) => {
+      expect(last(looking(code, code))).toBe(FILES_ONLY);
+      expect(last(looking('ran', code))).toBe(asked('OSV.dev'));
+      expect(last(looking(code, 'ran'))).toBe(asked('the npm registry'));
+      expect(last(looking(code, null))).toBe(FILES_ONLY);
+    },
+  );
+
+  it('says that only files were read when the lookup was off, whatever the checks say', () => {
+    const off = { ...project, options: { ...project.options, dependencyCheck: false } };
+    expect(last(off)).toBe(FILES_ONLY);
+    expect(last(looking('disabled', 'disabled', off))).toBe(FILES_ONLY);
+  });
+
+  it('reads as before for a report written before the lookup existed', () => {
+    // No option and no check of a lookup: such a report says nothing about one.
+    const options: Partial<ReportData['options']> = { ...project.options };
+    delete options.dependencyCheck;
+    expect(options).not.toHaveProperty('dependencyCheck');
+    const old = { ...looking(null, null), options } as unknown as ReportData;
+    expect(old.checks.map((check) => check.id)).not.toContain(OSV);
+    expect(startHereSentences(old)).toEqual([
+      'The project acme-incidents was scanned on Sep 29, 2026.',
+      startHereSentences(project)[1],
+      FILES_ONLY,
+    ]);
+    // On, and no check of either source: nothing says that anybody was asked.
+    expect(last(looking(null, null))).toBe(FILES_ONLY);
+  });
+
+  describe('for deployed apps', () => {
+    it('speaks of the files of the deployed app, not of a project folder', () => {
+      const one = deployed(project, 'acme-srv');
+      expect(startHereSentences(one)[0]).toBe('The project acme-srv was scanned on Sep 29, 2026.');
+      expect(last(looking('ran', 'ran', one))).toBe(
+        'Nothing in your project was changed: this scan read files of the deployed app and looked its public npm packages up on OSV.dev and the npm registry.',
+      );
+      expect(last(looking('ran', null, one))).toBe(
+        'Nothing in your project was changed: this scan read files of the deployed app and looked its public npm packages up on OSV.dev.',
+      );
+      expect(last(looking('disabled', 'disabled', one))).toBe(
+        'Nothing in your project was changed: this scan only read files of the deployed app.',
+      );
+    });
+
+    it('speaks of the apps and their packages when a deployed project has several', () => {
+      const several = deployed(project, 'acme-srv', 'acme-ui');
+      expect(last(looking('ran', 'ran', several))).toBe(
+        'Nothing in your project was changed: this scan read files of the deployed apps and looked their public npm packages up on OSV.dev and the npm registry.',
+      );
+      expect(last(looking('unavailable', 'ran', several))).toContain(
+        'looked their public npm packages up on OSV.dev and the npm registry.',
+      );
+      expect(last(looking('dependency_skipped', 'dependency_skipped', several))).toBe(
+        'Nothing in your project was changed: this scan only read files of the deployed apps.',
+      );
+      for (const sentence of [last(several), last(looking(null, null, several))]) {
+        expect(sentence).not.toContain('folder');
+      }
+    });
+  });
+
+  describe('about the checks that were skipped', () => {
+    const skippedSentence = (data: ReportData): string | undefined =>
+      startHereSentences(data).find((sentence) => / checks? /.test(sentence));
+    /** The sample with these checks skipped, each for its reason code. */
+    function skippingProject(codes: Record<string, SkipReasonCode>): ReportData {
+      const checks = project.checks.map((check) => {
+        const reasonCode = codes[check.id];
+        return reasonCode === undefined
+          ? check
+          : { ...check, status: 'skipped' as const, reason: 'test', reasonCode };
+      });
+      expect(checks.filter((check) => check.status === 'skipped')).toHaveLength(
+        Object.keys(codes).length,
+      );
+      return { ...project, checks };
+    }
+    const AFTER = ', so some things were not looked at. That is not a problem with your project.';
+
+    it('says nothing when every check ran', () => {
+      expect(skippedSentence(project)).toBeUndefined();
+      expect(startHereSentences(project)).toHaveLength(3);
+    });
+
+    it('says that checks were turned off when that is all that stopped them, never that they could not run', () => {
+      const off = skippingProject({ [OSV]: 'disabled', [REGISTRY]: 'disabled' });
+      expect(skippedSentence(off)).toBe(`2 checks were turned off${AFTER}`);
+      expect(skippedSentence(skippingProject({ [OSV]: 'disabled' }))).toBe(
+        `1 check was turned off${AFTER}`,
+      );
+      for (const sentence of startHereSentences(off)) expect(sentence).not.toContain('could not');
+    });
+
+    it('says that checks did not run when something else stopped one of them', () => {
+      // --no-dependency-check: two lookups turned off, and the two rules that read their answers.
+      const withRules = skippingProject({
+        [OSV]: 'disabled',
+        [REGISTRY]: 'disabled',
+        'rule.DEP_KNOWN_CVE': 'dependency_skipped',
+        'rule.DEP_DEPRECATED': 'dependency_skipped',
+      });
+      expect(skippedSentence(withRules)).toBe(`4 checks did not run${AFTER}`);
+      expect(skippedSentence(skippingProject({ [REGISTRY]: 'unavailable' }))).toBe(
+        `1 check did not run${AFTER}`,
+      );
+      expect(skippedSentence(skippingProject({ [OSV]: 'error', [REGISTRY]: 'disabled' }))).toBe(
+        `2 checks did not run${AFTER}`,
+      );
+    });
+
+    it('blames the role when a missing role is all that stopped them, as for a landscape scan', () => {
+      const forbidden = skippingProject({
+        'collect.project': 'insufficient_role',
+        'collect.dependencies': 'dependency_skipped',
+      });
+      expect(skippedSentence(deployed(forbidden, 'acme-srv'))).toBe(
+        `2 checks could not run with your role${AFTER}`,
+      );
+    });
+  });
+
+  it('keeps the wording of a landscape scan, whatever its report holds of a lookup', () => {
+    const plain = startHereSentences(data);
+    expect(plain).toEqual([
+      '8 apps in acme-prod were scanned on Sep 29, 2026.',
+      'Whether apps are used also counts the earlier scans, up to the one of Sep 22, 2026.',
+      '4 apps need attention: 3 have not been deployed in over a year; 3 look unused.',
+      'Nothing in your account was changed: this scan only read information.',
+    ]);
+    // A landscape scan looks no package up; a report that claimed otherwise reads the same.
+    const lookupChecks = project.checks.filter((c) => c.id === OSV || c.id === REGISTRY);
+    const claimed = {
+      ...data,
+      options: { ...data.options, dependencyCheck: true },
+      checks: [...data.checks, ...lookupChecks],
+    };
+    expect(startHereSentences(claimed)).toEqual(plain);
+    // Its skipped checks are worded as before, with "your apps".
+    const skipped = startHereSentences(skipping({ 'collect.routes': 'unavailable' }));
+    expect(skipped).toContain(
+      '1 check did not run, so some things were not looked at. That is not a problem with your apps.',
+    );
+    // A rule of the landscape scan still counts apps.
+    const idle = data.findings.filter((f) => f.id === 'APP_IDLE');
+    expect(startHereSentences({ ...data, findings: idle })).toContain(
+      '3 apps need attention: 3 look unused.',
+    );
   });
 });

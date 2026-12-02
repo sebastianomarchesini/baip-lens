@@ -180,6 +180,99 @@ describe('egress allow-list', () => {
       );
       expect(requestCredential({ cookie: '' })).toBe('unknown');
     });
+
+    /*
+     * A header name means the same in any spelling. The HTTP client hands the
+     * names over in lower case; the answer must not rest on that.
+     */
+    it.each([
+      ['Cookie', { Cookie: 'session=abc' }],
+      ['COOKIE', { COOKIE: 'session=abc' }],
+      ['cOOkie', { cOOkie: 'session=abc' }],
+      ['Proxy-Authorization', { 'Proxy-Authorization': 'Basic Y2Y6' }],
+      ['PROXY-AUTHORIZATION', { 'PROXY-AUTHORIZATION': 'Bearer abc' }],
+      [
+        'a cookie next to a token a host may receive',
+        { Authorization: 'Bearer abc', Cookie: 'a=b' },
+      ],
+      ['a cookie without a value', { Cookie: '' }],
+    ])(
+      'takes %s for a credential no host may receive, however the name is spelled',
+      (_name, headers) => {
+        expect(requestCredential(headers)).toBe('unknown');
+      },
+    );
+
+    it.each([
+      ['Authorization', 'Bearer abc', 'bearer'],
+      ['AUTHORIZATION', 'bearer abc', 'bearer'],
+      ['authorization', 'BEARER abc', 'bearer'],
+      ['Authorization', 'Basic Y2Y6', 'basic'],
+      ['aUTHORIZATION', 'basic Y2Y6', 'basic'],
+      ['Authorization', 'Token abc', 'unknown'],
+      ['AUTHORIZATION', 'Digest username="x"', 'unknown'],
+      ['Authorization', 'abc', 'unknown'],
+      ['Authorization', '', 'unknown'],
+    ] as const)(
+      'finds the Authorization header under the spelling %s: %j is %s',
+      (name, value, kind) => {
+        expect(requestCredential({ [name]: value })).toBe(kind);
+        expect(requestCredential({ accept: 'application/json', [name]: value })).toBe(kind);
+      },
+    );
+
+    it('takes two Authorization headers under different spellings for a credential no host may receive', () => {
+      // Which of the two a server would read is not known: neither is let through.
+      expect(requestCredential({ authorization: 'Bearer abc', Authorization: 'Bearer abc' })).toBe(
+        'unknown',
+      );
+      expect(requestCredential({ Authorization: 'Bearer abc', AUTHORIZATION: 'Basic Y2Y6' })).toBe(
+        'unknown',
+      );
+      expect(
+        requestCredential({
+          authorization: 'Basic Y2Y6',
+          Authorization: 'Bearer abc',
+          accept: 'x',
+        }),
+      ).toBe('unknown');
+      // One header is one, whatever else the request carries.
+      expect(requestCredential({ Authorization: 'Bearer abc', Accept: 'x' })).toBe('bearer');
+    });
+
+    it('takes a header for no credential because its name contains one of the names', () => {
+      expect(requestCredential({ 'x-cookie-policy': 'none', 'set-cookie': 'a=b' })).toBeUndefined();
+      expect(requestCredential({ 'x-authorization-hint': 'Bearer abc' })).toBeUndefined();
+      expect(requestCredential({ Accept: 'application/json', 'User-Agent': 'x' })).toBeUndefined();
+    });
+
+    it('lets no public host receive what such a header carries, under any spelling', () => {
+      const carried: Record<string, string>[] = [
+        { Cookie: 'session=abc' },
+        { 'Proxy-Authorization': 'Basic Y2Y6' },
+        { Authorization: 'Bearer abc' },
+        { authorization: 'Bearer abc', Authorization: 'Bearer abc' },
+      ];
+      for (const headers of carried) {
+        const kind = requestCredential(headers);
+        expect(kind).toBeDefined();
+        expect(allowed('POST', 'https://api.osv.dev/v1/querybatch', kind)).toBe(false);
+        expect(allowed('GET', 'https://registry.npmjs.org/baip-fixture-merge/latest', kind)).toBe(
+          false,
+        );
+      }
+      // The CF API takes its token under any spelling of the name, and still no cookie.
+      expect(
+        allowed(
+          'GET',
+          'https://api.cf.example.org/v3/apps',
+          requestCredential({ AUTHORIZATION: 'bearer t' }),
+        ),
+      ).toBe(true);
+      expect(
+        allowed('GET', 'https://api.cf.example.org/v3/apps', requestCredential({ Cookie: 'a=b' })),
+      ).toBe(false);
+    });
   });
 
   describe('public data sources', () => {
@@ -187,6 +280,36 @@ describe('egress allow-list', () => {
       expect(allowed('POST', 'https://api.osv.dev/v1/querybatch')).toBe(true);
       expect(allowed('GET', 'https://api.osv.dev/v1/vulns/GHSA-xxxx-yyyy-zzzz')).toBe(true);
       expect(allowed('GET', 'https://api.osv.dev/v1/query')).toBe(false);
+    });
+
+    it('denies a query string to OSV.dev: neither request has one', () => {
+      // The page token of a batch travels in its body, and an advisory is named by its path.
+      for (const [method, path] of [
+        ['POST', '/v1/querybatch'],
+        ['GET', '/v1/vulns/GHSA-xxxx-yyyy-zzzz'],
+      ] as const) {
+        const url = `https://api.osv.dev${path}`;
+        expect(allowed(method, url), url).toBe(true);
+        expect(allowed(method, `${url}?x=1`), `${url}?x=1`).toBe(false);
+        expect(allowed(method, `${url}?page_token=POISON-abcdef123456`)).toBe(false);
+        // The bare mark of an empty one as well; what follows a `#` is never sent.
+        expect(allowed(method, `${url}?`), `${url}?`).toBe(false);
+        expect(allowed(method, `${url}#x?y=1`)).toBe(true);
+      }
+      expect(() =>
+        policy().authorize(
+          new URL('https://api.osv.dev/v1/querybatch?token=POISON-abcdef123456'),
+          'POST',
+          undefined,
+        ),
+      ).toThrow(
+        'Egress denied: POST https://api.osv.dev/v1/querybatch ' +
+          '(a query string is not allowed for this host)',
+      );
+      // The rule says so itself, like the one of the npm registry.
+      expect(
+        STATIC_EGRESS_RULES.filter((rule) => rule.query === false).map((rule) => rule.host),
+      ).toEqual(['api.osv.dev', 'registry.npmjs.org']);
     });
 
     it('allows endoflife.date product lookups only', () => {

@@ -151,10 +151,17 @@ describe('project scan has no way out of the file system', () => {
       'collectors/deprecations.ts',
       'dependencyCheck.ts',
     ]);
-    // What the two lookups share makes no request, and only they use it.
+    // What the two lookups share makes no request. They use it, and the module that builds the
+    // lookup: it holds the bound on the waits of a source, which that module enforces.
     expect(await importers('packageLookup')).toEqual([
       'collectors/deprecations.ts',
       'collectors/osv.ts',
+      'dependencyCheck.ts',
+    ]);
+    // The answers a request is repeated after are one list, which the two clients share.
+    expect(await importers('retryStatus')).toEqual([
+      'http/npmRegistryClient.ts',
+      'http/osvClient.ts',
     ]);
   });
 

@@ -3,6 +3,7 @@ import { type JsonShapeLimits, jsonShapeExcess } from '../io/jsonShape.js';
 import { LOCKED_PACKAGE_NAME_PATTERN, PACKAGE_VERSION_PATTERN } from '../model/raw.js';
 import { HttpBodyTooLargeError, HttpNetworkError } from './errors.js';
 import type { HttpResponse, ReadOnlyHttp } from './httpClient.js';
+import { REPEATED_STATUS } from './retryStatus.js';
 
 /*
  * The client for the public npm registry (docs/data-sources.md §12.4):
@@ -14,7 +15,7 @@ import type { HttpResponse, ReadOnlyHttp } from './httpClient.js';
  * package was found in. The client is typed against the read-only view of
  * the HTTP layer, so it has no way to send another method or a body; the
  * HTTP client repeats a request after a network error, a 429 or a 5xx
- * answer (`REPEATED_STATUS`), and follows no redirect.
+ * answer (`REPEATED_STATUS` in `retryStatus.ts`), and follows no redirect.
  *
  * An answer of the registry describes a whole release: its dependencies, its
  * files, and the people who maintain and published it, with their e-mail
@@ -46,19 +47,6 @@ const MAX_PACKAGE_VERSION_LENGTH = 64;
  * package, thousands for some.
  */
 const ANSWER_SHAPE: JsonShapeLimits = { maxDepth: 32, maxItems: 200_000, maxMembers: 50_000 };
-
-/**
- * The answers a request is repeated after: a 429 and every 5xx. The HTTP
- * client on its own repeats 429, 500, 502, 503 and 504 only, and the registry
- * is served through a content delivery network whose passing errors have
- * other numbers (520 to 524). There is one request per package and the result
- * is all or nothing, so one such answer among thousands would otherwise void
- * the whole lookup.
- */
-const REPEATED_STATUS: readonly number[] = [
-  429,
-  ...Array.from({ length: 100 }, (_, index) => 500 + index),
-];
 
 /** Why a request to the registry gave no usable answer. */
 export type NpmRegistryFailure = 'unreachable' | 'status' | 'unexpected';

@@ -32,20 +32,30 @@ export function credentialKind(headerValue: string | undefined): CredentialKind 
   return 'unknown';
 }
 
-/** Headers besides Authorization that carry a credential. No client sets one, and no host may receive one. */
+/** Headers besides Authorization that carry a credential, in lower case. No client sets one, and no host may receive one. */
 const CREDENTIAL_HEADERS = ['cookie', 'proxy-authorization'];
 
 /**
  * What the headers of a request carry as a credential, without keeping it:
  * the kind of their Authorization header, or `unknown`, which no host may
- * receive, when a cookie or a proxy credential is among them. Header names
- * are expected in lower case.
+ * receive, when a cookie or a proxy credential is among them. A header name
+ * means the same in any spelling (`Cookie`, `COOKIE`, `Authorization`), so
+ * the names are compared without regard to case: the answer does not depend
+ * on a caller that lower-cased them first. Two headers that are both an
+ * Authorization header under different spellings are `unknown` as well: which
+ * of them would be sent is not for this function to guess.
  */
 export function requestCredential(
   headers: Readonly<Record<string, string>>,
 ): CredentialKind | undefined {
-  if (CREDENTIAL_HEADERS.some((name) => headers[name] !== undefined)) return 'unknown';
-  return credentialKind(headers.authorization);
+  const authorizations: string[] = [];
+  for (const [name, value] of Object.entries(headers)) {
+    const header = name.toLowerCase();
+    if (CREDENTIAL_HEADERS.includes(header)) return 'unknown';
+    if (header === 'authorization') authorizations.push(value);
+  }
+  if (authorizations.length > 1) return 'unknown';
+  return credentialKind(authorizations[0]);
 }
 
 export interface EgressRule {
@@ -62,8 +72,9 @@ export interface EgressRule {
   deny?: RegExp;
   /**
    * False: a request to this host carries no query string. `allow` tests the
-   * path alone, so a source that is asked by its path and nothing else says
-   * so here, and nothing can travel next to the path.
+   * path alone, so a source that is asked by its path (and, for a POST, its
+   * body) and nothing else says so here, and nothing can travel next to the
+   * path.
    */
   query?: boolean;
   /** The credentials this host may receive in an Authorization header; empty: none. */
@@ -95,6 +106,8 @@ export const STATIC_EGRESS_RULES: readonly EgressRule[] = [
   {
     host: 'api.osv.dev',
     allow: { POST: /^\/v1\/querybatch$/, GET: /^\/v1\/vulns\/[A-Za-z0-9._:-]+$/ },
+    // Neither request has a query string: the page token of a batch travels in its body.
+    query: false,
     credentials: [],
     purpose: 'Known vulnerabilities of public npm packages from lockfiles (DEP_KNOWN_CVE)',
   },

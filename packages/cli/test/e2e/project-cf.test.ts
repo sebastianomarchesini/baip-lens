@@ -2219,6 +2219,35 @@ describe('baip-lens project --cf and the npm lockfiles of a deployed app', () =>
       expect(unhandled).toEqual([]);
     });
 
+    it('leaves no file open behind it: the proxy of the tests closes what a lost session had open', async () => {
+      // A session that is cut sends no CLOSE. The fake proxy then closes the file itself, as
+      // a real SFTP server does; left to the garbage collector, an open file makes Node warn.
+      const space: Space = {
+        apps: [app(1, 'locked-srv', ready(1))],
+        folders: { [sshUser(1)]: await largeLockfileApp() },
+        dropOnRead: [sshUser(1)],
+      };
+      const lost = await run({ space, args: ['--app', 'locked-srv'], answers: null });
+      expect(lost.code).toBe(EXIT.error);
+      expectLostInFlight(lost, sshUser(1));
+      const closed = (r: Run): string[] =>
+        r.server.requests.filter((q) => q.type === 'CLOSE').map((q) => q.path ?? '');
+      // The hidden lockfile was open when the session went, and nobody asked to close it.
+      expect(lost.server.requests.some((q) => q.type === 'OPEN' && q.path === HIDDEN)).toBe(true);
+      expect(closed(lost)).not.toContain(HIDDEN);
+      await vi.waitFor(() => expect(lost.server.openFiles).toBe(0));
+      // A session that is not cut closes every file it opened, the lockfile included.
+      const whole = await run({
+        space: { ...space, dropOnRead: [] },
+        args: ['--app', 'locked-srv'],
+        answers: null,
+      });
+      expect(whole.code, whole.err).toBe(EXIT.ok);
+      expectOnlyReads(whole);
+      expect(closed(whole)).toContain(HIDDEN);
+      await vi.waitFor(() => expect(whole.server.openFiles).toBe(0));
+    });
+
     it('keeps nothing of that app in a project run, and still reads the next one', async () => {
       const space: Space = {
         apps: [

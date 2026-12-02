@@ -1,8 +1,37 @@
 /*
  * What the two lookups of the lockfile packages share (docs/data-sources.md
- * §12.3, §12.4): the list of packages they ask about, and the pool that runs
- * their requests. Nothing here makes a request itself.
+ * §12.3, §12.4): the list of packages they ask about, the pool that runs
+ * their requests, and the bound on the time a source may make them wait.
+ * Nothing here makes a request itself.
  */
+
+/**
+ * How long one source may make the lookup wait, all its waits added up: the
+ * pauses after a failed try, the time a `Retry-After` header asks for, and
+ * the pacing when rate-limit headers show a low budget. With one request per
+ * package, a source that throttles every request and then answers it would
+ * otherwise hold a scan for hours, and nothing is written before the lookup
+ * ends.
+ */
+export const MAX_WAIT_MS = 10 * 60_000;
+
+/**
+ * Thrown in place of a wait that would take the waits of a source above
+ * `MAX_WAIT_MS` (`src/dependencyCheck.ts`). It says nothing of what the
+ * source sent: the reason a check is skipped with is `waitedTooLong`.
+ */
+export class LookupWaitError extends Error {
+  override readonly name = 'LookupWaitError';
+
+  constructor() {
+    super('the lookup was made to wait longer than it may');
+  }
+}
+
+/** Why the check of a source is skipped once it used up its waits: fixed words, and the name of the host. */
+export function waitedTooLong(host: string): string {
+  return `${host} made the lookup wait more than ${MAX_WAIT_MS / 60_000} minutes in total`;
+}
 
 /** A package version to look up: one the lockfile step kept, so one from the public npm registry. */
 export interface PackageRef {

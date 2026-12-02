@@ -325,6 +325,36 @@ describe('DEP_NOT_CHECKED', () => {
     ]);
   });
 
+  it('names both causes of an entry without an address, and what to do about each', () => {
+    const finding = runRule(
+      notChecked,
+      project([lockfile('package-lock.json', { notKept: { unknown: 16 } })]),
+    )[0]!;
+    const text = finding.remediation;
+    const clause = text.slice(text.indexOf('`unknown`:'), text.indexOf('`excluded`:'));
+    expect(clause).toBe(
+      '`unknown`: the lockfile entry has no `resolved` address. Either the lockfile was written ' +
+        'without addresses (`omit-lockfile-registry-resolved`): recreate it with addresses to ' +
+        'have these checked. Or a dependency ships its own `npm-shrinkwrap.json`, as several ' +
+        '`@sap/*` packages do, and npm records the packages it pins without an address: upgrade ' +
+        'that dependency; `npm audit` covers the packages it pins. ',
+    );
+    // The advice of the first cause is not given for the second: a lockfile that is written
+    // anew still has no address for what a dependency pins itself.
+    expect(clause.indexOf('recreate it with addresses')).toBeLessThan(
+      clause.indexOf('Or a dependency ships its own'),
+    );
+    // Short: the text is stored with every finding of the rule.
+    expect(clause.length).toBeLessThan(450);
+    expect(text.length).toBeLessThan(2_200);
+    // Nothing of the project is in it: the same words for every project and every count.
+    const other = runRule(
+      notChecked,
+      project([lockfile('srv/package-lock.json', { notKept: { git: 1 } })]),
+    )[0]!;
+    expect(other.remediation).toBe(text);
+  });
+
   it('says what to do about lockfiles that were not read, for a folder and for a deployed app', () => {
     const lockfiles = [
       lockfile('node_modules/.package-lock.json', { kind: 'hidden', status: 'too-many-packages' }),

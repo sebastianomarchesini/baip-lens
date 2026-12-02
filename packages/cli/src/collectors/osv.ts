@@ -17,12 +17,14 @@ import {
   RawVulnerablePackageSchema,
 } from '../model/raw.js';
 import {
+  LookupWaitError,
   NEVER_STOPPED,
   type PackageRef,
   type Stopped,
   compareText,
   distinctPackages,
   inPool,
+  waitedTooLong,
 } from './packageLookup.js';
 import { cleanExternalText } from './sanitize.js';
 
@@ -297,6 +299,10 @@ function skipFor(error: unknown): CheckSkipError {
       error.failure === 'unreachable' ? 'unavailable' : 'error',
       error.message,
     );
+  }
+  // OSV.dev answers, but only after waits that add up to more than a lookup may take.
+  if (error instanceof LookupWaitError) {
+    return new CheckSkipError('unavailable', waitedTooLong(OSV_HOST));
   }
   return new CheckSkipError('error', UNEXPECTED_ERROR);
 }

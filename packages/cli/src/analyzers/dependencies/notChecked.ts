@@ -36,6 +36,14 @@ const REASONS = [
   'invalid',
 ] as const satisfies readonly (keyof RawNotKept)[];
 
+/*
+ * One fixed text for a folder and for a deployed app: the rule does not read
+ * the deployment. The clause on `unknown` names both causes of an entry
+ * without an address. The second one is a limit of this version: a
+ * dependency that ships its own `npm-shrinkwrap.json` pins packages whose
+ * lockfile entries carry no address, so they are counted here and not looked
+ * up, although the dependency itself came from the public registry.
+ */
 const REMEDIATION =
   'A package is kept by name, and can be looked up for known vulnerabilities and deprecation, ' +
   'only when its lockfile entry was resolved from the public npm registry ' +
@@ -46,9 +54,11 @@ const REMEDIATION =
   'path; review them where their source lives. `link`: a local folder (a workspace member or ' +
   'a `file:` folder), which is code of the project itself and alone raises no finding. ' +
   '`bundled`: shipped inside another package, and fixed by upgrading that package. ' +
-  '`unknown`: the lockfile records no ' +
-  '`resolved` address (for example with `omit-lockfile-registry-resolved`); recreate the ' +
-  'lockfile with addresses to have these checked. `excluded`: held back on purpose with ' +
+  '`unknown`: the lockfile entry has no `resolved` address. Either the lockfile was written ' +
+  'without addresses (`omit-lockfile-registry-resolved`): recreate it with addresses to have ' +
+  'these checked. Or a dependency ships its own `npm-shrinkwrap.json`, as several `@sap/*` ' +
+  'packages do, and npm records the packages it pins without an address: upgrade that ' +
+  'dependency; `npm audit` covers the packages it pins. `excluded`: held back on purpose with ' +
   '`--dependency-exclude`. `invalid`: a name or version that is not a plain npm one; look at ' +
   'the lockfile entry itself. `lockfilesNotRead`: lockfiles that were found but not read (more ' +
   'than 50 lockfiles or 64 MiB of them in one project, a lockfile that is not valid or too ' +

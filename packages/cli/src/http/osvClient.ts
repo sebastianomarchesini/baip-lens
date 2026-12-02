@@ -11,15 +11,17 @@ import {
 } from '../model/raw.js';
 import { HttpBodyTooLargeError, HttpNetworkError } from './errors.js';
 import type { HttpRequest, HttpResponse } from './httpClient.js';
+import { REPEATED_STATUS } from './retryStatus.js';
 
 /*
  * The client for OSV.dev (docs/data-sources.md §3.2, §12.3): which advisories
  * exist for a package version, and what an advisory says. It sends the names
  * and versions of public npm packages and nothing else: no credential, no
- * cookie, no identifier of the project they were found in. Both requests only
- * read (`POST /v1/querybatch` is a query with a body), so repeating one after
- * a network error or a 5xx answer changes nothing on the other side; the HTTP
- * client does that, and it follows no redirect.
+ * cookie, no query string, no identifier of the project they were found in.
+ * Both requests only read (`POST /v1/querybatch` is a query with a body), so
+ * repeating one changes nothing on the other side: the HTTP client repeats a
+ * request after a network error, a 429 or a 5xx answer (`REPEATED_STATUS` in
+ * `retryStatus.ts`), and follows no redirect.
  *
  * Every answer is treated as hostile text until it is parsed: bounded in
  * bytes, in nesting and in the number of its values before `JSON.parse` sees
@@ -319,11 +321,15 @@ export class OsvClient {
     };
   }
 
-  /** The body of a 200 answer; every other outcome is an `OsvError`. */
+  /**
+   * The body of a 200 answer. An answer with another status, a host that
+   * cannot be reached and an answer that is too large are an `OsvError`; an
+   * error that is not one of the HTTP layer is passed on as it is.
+   */
   private async send(request: HttpRequest): Promise<string> {
     let response: HttpResponse;
     try {
-      response = await this.http.request(request);
+      response = await this.http.request({ ...request, retryOn: REPEATED_STATUS });
     } catch (error) {
       if (error instanceof HttpNetworkError) throw new OsvError('unreachable');
       if (error instanceof HttpBodyTooLargeError) throw unexpected();

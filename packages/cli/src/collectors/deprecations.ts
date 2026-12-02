@@ -13,7 +13,14 @@ import {
   type RawDeprecation,
   RawDeprecationSchema,
 } from '../model/raw.js';
-import { type PackageRef, compareText, distinctPackages, inPool } from './packageLookup.js';
+import {
+  LookupWaitError,
+  type PackageRef,
+  compareText,
+  distinctPackages,
+  inPool,
+  waitedTooLong,
+} from './packageLookup.js';
 import { cleanExternalText } from './sanitize.js';
 
 /*
@@ -207,6 +214,10 @@ function skipFor(error: unknown): CheckSkipError {
       error.failure === 'unreachable' ? 'unavailable' : 'error',
       error.message,
     );
+  }
+  // The registry answers, but only after waits that add up to more than a lookup may take.
+  if (error instanceof LookupWaitError) {
+    return new CheckSkipError('unavailable', waitedTooLong(NPM_REGISTRY_HOST));
   }
   return new CheckSkipError('error', UNEXPECTED_ERROR);
 }

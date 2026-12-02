@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LookupWaitError } from '../../src/collectors/packageLookup.js';
 import {
   HttpClient,
   type HttpGetRequest,
@@ -656,6 +657,30 @@ describe('an error that is not about the registry', () => {
     const broken = new NpmRegistryClient({ get: () => Promise.reject(new TypeError('boom')) });
     await expect(broken.version(MERGE, '4.17.20')).rejects.toThrow(TypeError);
     await expect(broken.latest(MERGE)).rejects.toThrow('boom');
+  });
+
+  it('is passed on when it is a wait the lookup refused: the very error, not "could not be reached"', async () => {
+    // The HTTP client lets an error of its sleep through; the client of the registry must not
+    // turn it into one of its own, or the lookup could not tell a throttling source from a dead one.
+    const refused = new LookupWaitError();
+    const fake = new FakeFetch().on(
+      'GET',
+      (url) => url.host === REGISTRY_HOST,
+      new Response('slow down', { status: 429, headers: { 'retry-after': '120' } }),
+    );
+    const waiting = new NpmRegistryClient(
+      new HttpClient({
+        policy: new EgressPolicy(),
+        userAgent: 'baip-lens/test',
+        fetch: fake.fetch,
+        maxRetries: 2,
+        sleep: () => Promise.reject(refused),
+      }),
+    );
+    await expect(waiting.version(MERGE, '4.17.20')).rejects.toBe(refused);
+    await expect(waiting.latest(MERGE)).rejects.toBe(refused);
+    // Each was sent once: the wait before the second try is what was refused.
+    expect(fake.calls).toHaveLength(2);
   });
 });
 

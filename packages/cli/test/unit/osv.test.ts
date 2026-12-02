@@ -8,6 +8,7 @@ import {
   collectOsv,
   distinctPackages,
 } from '../../src/collectors/osv.js';
+import { LookupWaitError, MAX_WAIT_MS, waitedTooLong } from '../../src/collectors/packageLookup.js';
 import { HttpClient } from '../../src/http/httpClient.js';
 import { OsvClient } from '../../src/http/osvClient.js';
 import { rawListBytes } from '../../src/io/jsonSize.js';
@@ -780,6 +781,60 @@ describe('collectOsv', () => {
         ['error', 'the lookup on api.osv.dev stopped with an unexpected error'],
       );
       expect(fake.calls).toEqual([]);
+    });
+  });
+
+  /*
+   * The lookup counts the waits OSV.dev asks for and refuses the one that goes
+   * past its bound (src/dependencyCheck.ts): the HTTP client then ends the
+   * request with a `LookupWaitError`. Here every wait is refused.
+   */
+  describe('when OSV.dev makes the lookup wait longer than it may', () => {
+    const WAITED: [string, string] = [
+      'unavailable',
+      'api.osv.dev made the lookup wait more than 10 minutes in total',
+    ];
+    const slowDown = (): Response =>
+      new Response('{"message":"POISON_osv_message"}', {
+        status: 429,
+        headers: { 'retry-after': '120', 'x-note': 'POISON_osv_header' },
+      });
+
+    function impatient(fake: FakeFetch): OsvClient {
+      return new OsvClient(
+        new HttpClient({
+          policy: new EgressPolicy(),
+          userAgent: 'baip-lens/test',
+          fetch: fake.fetch,
+          sleep: () => Promise.reject(new LookupWaitError()),
+          maxRetries: 2,
+          concurrency: 8,
+        }),
+      );
+    }
+
+    it('records the check as unavailable, in fixed words, when the query is what waits', async () => {
+      const fake = new FakeFetch().on('POST', QUERYBATCH, slowDown);
+      expect(await skip(collectOsv(impatient(fake), bulk(2_500)))).toEqual(WAITED);
+      // The first batch decides: it was sent once, not asked again, and no other batch after it.
+      expect(fake.calls).toHaveLength(1);
+    });
+
+    it('records the same when an advisory is what waits, and keeps nothing of the others', async () => {
+      const fake = scriptOsv(new FakeFetch().on('GET', `${OSV_HOST}/v1/vulns/${A2}`, slowDown), {
+        ...SAMPLE,
+        advisories: { ...SAMPLE.advisories },
+      });
+      expect(await skip(collectOsv(impatient(fake), [MERGE, ODATA]))).toEqual(WAITED);
+      expect(askedAdvisories(fake).filter((id) => id === A2)).toHaveLength(1);
+    });
+
+    it('says the bound and the host, and nothing a server sent', () => {
+      expect(MAX_WAIT_MS).toBe(10 * 60_000);
+      expect(waitedTooLong('source.example')).toBe(
+        'source.example made the lookup wait more than 10 minutes in total',
+      );
+      expect(new LookupWaitError().message).not.toMatch(/POISON|429|retry/i);
     });
   });
 

@@ -131,6 +131,17 @@ interface Run {
 const tmp = () => mkdtemp(join(tmpdir(), 'baip-lens-dependencies-out-'));
 
 async function scan(root: string, fake: FakeFetch, ...extra: string[]): Promise<Run> {
+  // No real wait between two tries of a lookup that fails.
+  return scanWaiting(root, fake, noSleep, ...extra);
+}
+
+/** The same scan with the sleep the lookup is handed: a test can see every wait that is made. */
+async function scanWaiting(
+  root: string,
+  fake: FakeFetch,
+  sleep: (ms: number) => Promise<void>,
+  ...extra: string[]
+): Promise<Run> {
   const outDir = await tmp();
   let out = '';
   let err = '';
@@ -140,8 +151,7 @@ async function scan(root: string, fake: FakeFetch, ...extra: string[]): Promise<
     env: { BAIP_LENS_ACCESS_TOKEN: ENV_TOKEN, CF_PASSWORD: ENV_TOKEN },
     fetch: fake.fetch,
     now: () => NOW,
-    // No real wait between two tries of a lookup that fails.
-    sleep: noSleep,
+    sleep,
   };
   const args = ['project', '--path', root, '--out', outDir, '--format', 'html,json,csv,sarif'];
   const code = await main([...args, ...extra], io);
@@ -941,10 +951,16 @@ describe('baip-lens project --path and the findings about vulnerable packages', 
         uri: 'package-lock.json',
         uriBaseId: 'PROJECTROOT',
       });
-      expect(result.message.text).toMatch(
+      // The message names the package, so that no two alerts of the rule read alike; what
+      // follows is the title, the place and the remediation, as for every other rule.
+      const named = `${String(result.properties.evidence.subject)}: `;
+      expect(result.message.text.startsWith(named), named).toBe(true);
+      expect(result.message.text.slice(named.length)).toMatch(
         /^Dependency with a known vulnerability \(local\/project\/acme-incidents\)\. /,
       );
     }
+    expect(results[0]?.message.text).toMatch(/^@baip-fixture\/odata@3\.1\.0: Dependency with /);
+    expect(new Set(results.map((result) => result.message.text)).size).toBe(results.length);
 
     // HTML: the data of the report, embedded.
     const html = r.files['baip-lens-report.html'] ?? '';
@@ -1362,6 +1378,104 @@ describe('baip-lens project --path and the lookup on the npm registry', () => {
     });
   });
 
+  /*
+   * A registry that answers, but makes the scan wait for every answer: the
+   * waits it asks for are added up, and above ten minutes the lookup on it
+   * ends. The sleep of this test only adds up, so the test does not wait.
+   */
+  describe('when the registry makes the scan wait for every answer', () => {
+    const WAITED = 'registry.npmjs.org made the lookup wait more than 10 minutes in total';
+    let slow: Run;
+    const waits: number[] = [];
+
+    beforeAll(async () => {
+      // Every address is answered first with "ask again in two minutes", then in full.
+      const answers = dependencyFetch({ osv: ACME_OSV_SCRIPT, registry: ACME_REGISTRY_SCRIPT });
+      const refused = new Set<string>();
+      const fake = scriptOsv(new FakeFetch(), ACME_OSV_SCRIPT).on(
+        'GET',
+        (url) => url.host === REGISTRY_HOST,
+        (call) => {
+          if (refused.has(call.url.href)) return answers.fetch(call.url, { method: 'GET' });
+          refused.add(call.url.href);
+          return new Response('{"error":"POISON_registry_error"}', {
+            status: 429,
+            headers: { 'retry-after': '120', 'x-note': 'POISON_registry_header' },
+          });
+        },
+      );
+      slow = await scanWaiting(fixture.root, fake, (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      });
+    });
+
+    it('stops waiting after ten minutes in all, and still exits 0 with every report', () => {
+      expect(slow.code, slow.err).toBe(EXIT.ok);
+      // Five waits of two minutes; the sixth would have gone past the bound, and was not made.
+      expect(waits).toEqual([120_000, 120_000, 120_000, 120_000, 120_000]);
+      // Nine versions were to be asked about: five were asked about twice, the other four once.
+      expect(registryCalls(slow.fake)).toHaveLength(14);
+      expect(askedLatest(slow.fake)).toEqual([]);
+      expect(Object.keys(slow.files)).toHaveLength(6);
+    });
+
+    it('records that lookup as skipped, in fixed words: in the snapshot, the JSON report, the HTML data and the terminal', () => {
+      const skippedCheck = {
+        ...REGISTRY_CHECK,
+        status: 'skipped',
+        reasonCode: 'unavailable',
+        reason: WAITED,
+      };
+      expect(skippedCollectors(slow)).toEqual([skippedCheck]);
+      expectOnlyRulesOfTheLookupSkipped(slow);
+      expect(slow.snapshot.options.dependencyCheck).toBe(true);
+      // All or nothing: no row of the five versions that were answered.
+      expect(slow.snapshot.raw.deprecations).toEqual([]);
+      expect(findingIds(slow)).not.toContain('DEP_DEPRECATED');
+      const report = JSON.parse(slow.files['baip-lens-report.json'] ?? '{}') as {
+        checks: unknown[];
+        summary: { checksSkipped: number };
+      };
+      expect(report.checks).toContainEqual(skippedCheck);
+      expect(report.summary.checksSkipped).toBe(2);
+      // The data of the HTML report is the same JSON, embedded in the page.
+      const html = slow.files['baip-lens-report.html'] ?? '';
+      const embedded = JSON.parse(
+        /<script type="application\/json" id="baip-lens-data">(.*?)<\/script>/s.exec(html)?.[1] ??
+          '{}',
+      ) as { checks: unknown[] };
+      expect(embedded.checks).toContainEqual(skippedCheck);
+      expect(slow.files['baip-lens-report.sarif']).toContain(
+        `Check collect.npm-deprecations skipped: ${WAITED}`,
+      );
+      expect(slow.err).toContain(`skipped collect.npm-deprecations: ${WAITED}\n`);
+      expect(slow.err).not.toContain('are deprecated');
+      expect(slow.out).toMatch(/, 2 check\(s\) skipped\.\n/);
+      expect(slow.out).toContain(`  skipped collect.npm-deprecations: ${WAITED}\n`);
+    });
+
+    it('keeps everything else of the scan: what OSV.dev answered, and the findings of the files', () => {
+      expect(check(slow, 'collect.osv')).toEqual({ ...OSV_CHECK, status: 'ran' });
+      expect(check(slow, 'rule.DEP_KNOWN_CVE')?.status).toBe('ran');
+      expect(slow.snapshot.raw.vulnerablePackages).toEqual(plain.snapshot.raw.vulnerablePackages);
+      // The findings of a scan whose registry deprecates nothing: every one of them is there.
+      expect(slow.snapshot.findings).toEqual(plain.snapshot.findings);
+      expect(findingIds(slow)).toContain('DEP_KNOWN_CVE');
+      expect(findingIds(slow)).toContain('CAP_MOCKED_AUTH_IN_PROD');
+      expect(findingIds(slow)).toContain('DEP_NOT_CHECKED');
+    });
+
+    it('says nothing of what the registry sent with its refusals', () => {
+      expectNoLeaks({ ...slow.files, terminal: terminal(slow) }, [
+        ...REGISTRY_POISON,
+        ...POISON,
+        'POISON_registry_header',
+        'retry-after',
+      ]);
+    });
+  });
+
   describe('when neither source can be reached', () => {
     it('records both lookups as skipped, each for its own host, and still reports the files', async () => {
       const fake = new FakeFetch()
@@ -1744,10 +1858,14 @@ describe('baip-lens project --path and the findings about deprecated packages', 
         uri: 'package-lock.json',
         uriBaseId: 'PROJECTROOT',
       });
-      expect(result.message.text).toMatch(
+      // The message names the package; what follows is as for every other rule.
+      const named = `${String(result.properties.evidence.subject)}: `;
+      expect(result.message.text.startsWith(named), named).toBe(true);
+      expect(result.message.text.slice(named.length)).toMatch(
         /^Deprecated dependency \(local\/project\/acme-incidents\)\. /,
       );
     }
+    expect(results[0]?.message.text).toMatch(/^baip-fixture-legacy-http@1\.9\.3: Deprecated /);
 
     // HTML: the data of the report, embedded.
     const html = r.files['baip-lens-report.html'] ?? '';

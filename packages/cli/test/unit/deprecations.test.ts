@@ -6,7 +6,7 @@ import {
   PROGRESS_EVERY,
   collectDeprecations,
 } from '../../src/collectors/deprecations.js';
-import type { PackageRef } from '../../src/collectors/packageLookup.js';
+import { LookupWaitError, type PackageRef } from '../../src/collectors/packageLookup.js';
 import { HttpClient } from '../../src/http/httpClient.js';
 import { NpmRegistryClient } from '../../src/http/npmRegistryClient.js';
 import { rawListBytes } from '../../src/io/jsonSize.js';
@@ -725,6 +725,54 @@ describe('collectDeprecations', () => {
     });
   });
 
+  /*
+   * The lookup counts the waits the registry asks for and refuses the one that
+   * goes past its bound (src/dependencyCheck.ts): the HTTP client then ends
+   * the request with a `LookupWaitError`. Here every wait is refused.
+   */
+  describe('when the registry makes the lookup wait longer than it may', () => {
+    const WAITED: [string, string] = [
+      'unavailable',
+      'registry.npmjs.org made the lookup wait more than 10 minutes in total',
+    ];
+    const slowDown = (): Response =>
+      new Response('{"error":"POISON_registry_error"}', {
+        status: 429,
+        headers: { 'retry-after': '120', 'x-note': 'POISON_registry_header' },
+      });
+
+    function impatient(fake: FakeFetch): NpmRegistryClient {
+      return new NpmRegistryClient(
+        new HttpClient({
+          policy: new EgressPolicy(),
+          userAgent: 'baip-lens/test',
+          fetch: fake.fetch,
+          sleep: () => Promise.reject(new LookupWaitError()),
+          maxRetries: 2,
+          concurrency: 8,
+        }),
+      );
+    }
+
+    it('records the check as unavailable, in fixed words, when a version is what waits', async () => {
+      const fake = new FakeFetch().on('GET', isRegistry, slowDown);
+      expect(await skip(collectDeprecations(impatient(fake), bulk(500)))).toEqual(WAITED);
+      // The first request decides: it was sent once, not asked again, and no other after it.
+      expect(fake.calls).toHaveLength(1);
+    });
+
+    it('records the same when a latest version is what waits, and keeps nothing of the versions', async () => {
+      const fake = scriptRegistry(
+        new FakeFetch().on('GET', `${REGISTRY_HOST}/baip-fixture-merge/latest`, slowDown),
+        SAMPLE,
+      );
+      expect(await skip(collectDeprecations(impatient(fake), [MERGE, ODATA, OLD_MERGE]))).toEqual(
+        WAITED,
+      );
+      expect(askedLatest(fake).filter((name) => name === MERGE.name)).toHaveLength(1);
+    });
+  });
+
   describe('a lookup of many packages', () => {
     it(`says how far it is every ${PROGRESS_EVERY.toLocaleString('en-US')} answers`, async () => {
       const log: string[] = [];
@@ -745,6 +793,26 @@ describe('collectDeprecations', () => {
       const unknown = new FakeFetch().on('GET', isRegistry, jsonResponse('Not Found', 404));
       await collect(unknown, bulk(2_000), (line) => log.push(line));
       expect(log).toEqual(['registry.npmjs.org: 2000 of 2000 package(s) checked']);
+    });
+
+    it('counts packages, not requests: two that differ in build metadata only are asked about once and counted twice', async () => {
+      const log: string[] = [];
+      const fake = registryFetch();
+      // 2,000 packages in 1,999 requests: the last name is locked in two builds of one version.
+      const packages = [
+        ...bulk(1_998),
+        { name: 'baip-bulk-99999', version: '1.0.0+build.1' },
+        { name: 'baip-bulk-99999', version: '1.0.0+build.2' },
+      ];
+      await collect(fake, packages, (line) => log.push(line));
+      expect(fake.calls).toHaveLength(1_999);
+      expect(log).toEqual(['registry.npmjs.org: 2000 of 2000 package(s) checked']);
+      // One package fewer, and the same number of requests: no line, there are not 2,000.
+      const fewer: string[] = [];
+      const again = registryFetch();
+      await collect(again, packages.slice(1), (line) => fewer.push(line));
+      expect(again.calls).toHaveLength(1_998);
+      expect(fewer).toEqual([]);
     });
 
     it('refuses more packages than a scan keeps, before anything is sent', async () => {
@@ -825,6 +893,19 @@ describe('collectDeprecations', () => {
       expect(askedLatest(fake)).toEqual([]);
       expect(fake.calls.length).toBeGreaterThan(10_000);
       expect(fake.calls.length).toBeLessThan(14_000);
+      // What is counted while the answers come in is what a row holds at the very least: the
+      // bytes of its name, of its version and of its message, here 13 + 9 + 600.
+      const row =
+        Buffer.byteLength(asked[0]?.name ?? '') +
+        Buffer.byteLength(asked[0]?.version ?? '') +
+        Buffer.byteLength(LONGEST);
+      expect(row).toBe(622);
+      // The answer that takes that sum past 8 MiB is the last one that is read.
+      const enough = Math.floor(MAX_DEPRECATION_TABLE_BYTES / row) + 1;
+      expect(enough).toBe(13_487);
+      expect(fake.calls.length).toBeGreaterThanOrEqual(enough);
+      // Sent besides: at most the seven other requests that were in flight at that moment.
+      expect(fake.calls.length).toBeLessThanOrEqual(enough + 7);
     }, 60_000);
   });
 });

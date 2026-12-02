@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LookupWaitError } from '../../src/collectors/packageLookup.js';
 import { HttpClient, type HttpRequest } from '../../src/http/httpClient.js';
 import { MAX_BATCH_QUERIES, OsvClient, OsvError } from '../../src/http/osvClient.js';
 import { EgressPolicy } from '../../src/net/allowlist.js';
@@ -223,6 +224,56 @@ describe('OsvClient.queryBatch', () => {
     expect(recovering.calls).toHaveLength(3);
   });
 
+  // OSV.dev is served through a network of its own: the errors of such a network that pass
+  // (520 to 524) are no status the HTTP client repeats on its own. A batch is a query, and an
+  // advisory is read: asking again changes nothing on the other side.
+  it.each([501, 505, 507, 520, 521, 522, 523, 524, 530, 599])(
+    'asks again after any 5xx: a %i once, then the answer, for a batch and for an advisory',
+    async (status) => {
+      const batch = new FakeFetch()
+        .on('POST', QUERYBATCH, new Response('gateway', { status }), 1)
+        .on('POST', QUERYBATCH, jsonResponse({ results: [{ vulns: [{ id: ID }] }] }));
+      expect(await client(batch).queryBatch(QUERY)).toEqual([{ ids: [ID] }]);
+      expect(batch.calls).toHaveLength(2);
+      // The same query both times: the body of the repeat is the one of the first try.
+      expect(batch.calls.map((call) => call.body)).toEqual([
+        batch.calls[0]?.body,
+        batch.calls[0]?.body,
+      ]);
+      const record = new FakeFetch()
+        .on('GET', VULN(ID), new Response('gateway', { status }), 1)
+        .on('GET', VULN(ID), jsonResponse(osvRecord(ID, { label: 'HIGH' })));
+      expect((await client(record).advisory(ID, new Set())).label).toBe('HIGH');
+      expect(record.calls).toHaveLength(2);
+    },
+  );
+
+  it.each([501, 520, 599])(
+    'reports a %i that does not pass by its status, after exactly three tries',
+    async (status) => {
+      const reported = ['status', status, `api.osv.dev answered HTTP ${status}`];
+      const batch = new FakeFetch().on('POST', QUERYBATCH, new Response('gateway', { status }));
+      expect(await failure(client(batch).queryBatch(QUERY))).toEqual(reported);
+      expect(batch.calls).toHaveLength(3);
+      const record = new FakeFetch().on('GET', VULN(ID), new Response('gateway', { status }));
+      expect(await failure(client(record).advisory(ID, new Set()))).toEqual(reported);
+      expect(record.calls).toHaveLength(3);
+    },
+  );
+
+  it.each([302, 400, 401, 403, 404, 410, 499])(
+    'takes a %i as final: it is asked for once',
+    async (status) => {
+      const reported = ['status', status, `api.osv.dev answered HTTP ${status}`];
+      const batch = new FakeFetch().on('POST', QUERYBATCH, new Response('no', { status }));
+      expect(await failure(client(batch).queryBatch(QUERY))).toEqual(reported);
+      expect(batch.calls).toHaveLength(1);
+      const record = new FakeFetch().on('GET', VULN(ID), new Response('no', { status }));
+      expect(await failure(client(record).advisory(ID, new Set()))).toEqual(reported);
+      expect(record.calls).toHaveLength(1);
+    },
+  );
+
   it('does not follow a redirect', async () => {
     const fake = new FakeFetch().on(
       'POST',
@@ -295,11 +346,15 @@ describe('OsvClient.queryBatch', () => {
       ['POST', 40_000],
       ['GET', undefined],
     ]);
-    // Nothing turns the repeats off either.
-    expect(seen.map((request) => [request.retry, request.retryOn])).toEqual([
-      [undefined, undefined],
-      [undefined, undefined],
-    ]);
+    // Nothing turns the repeats off either, and both are asked again after a 429 and every
+    // 5xx, and after no other status.
+    expect(seen.map((request) => request.retry)).toEqual([undefined, undefined]);
+    for (const request of seen) {
+      expect([...(request.retryOn ?? [])].sort((a, b) => a - b)).toEqual([
+        429,
+        ...Array.from({ length: 100 }, (_, index) => 500 + index),
+      ]);
+    }
     expect(seen.map((request) => request.maxBytes)).toEqual([32 * MIB, 8 * MIB]);
   });
 
@@ -617,6 +672,19 @@ describe('OsvClient.advisory', () => {
     expect(fake.calls[0]?.url.pathname).toBe(`/v1/vulns/${id}`);
   });
 
+  it('sends neither request with a query string: a page token travels in the body', async () => {
+    const fake = new FakeFetch()
+      .on('POST', QUERYBATCH, jsonResponse({ results: [{}] }))
+      .on('GET', VULN(ID), jsonResponse({ id: ID }));
+    await client(fake).queryBatch([{ ...QUERY[0]!, pageToken: 'page-2' }]);
+    await client(fake).advisory(ID, NAMES);
+    expect(fake.calls.map((call) => call.url.href)).toEqual([
+      'https://api.osv.dev/v1/querybatch',
+      `https://api.osv.dev/v1/vulns/${ID}`,
+    ]);
+    expect(sentQueries(fake.calls[0]!)[0]?.page_token).toBe('page-2');
+  });
+
   it('counts a 404 for an id OSV.dev just named as a failure', async () => {
     const fake = osvFetch();
     expect(await failure(client(fake).advisory(ID, NAMES))).toEqual([
@@ -675,6 +743,28 @@ describe('an error that is not about OSV.dev', () => {
     await expect(broken.queryBatch(QUERY)).rejects.toThrow(TypeError);
     await expect(broken.advisory(ID, new Set())).rejects.toThrow('boom');
   });
+
+  it('is passed on when it is a wait the lookup refused: the very error, not "could not be reached"', async () => {
+    // The HTTP client lets an error of its sleep through; the client of OSV.dev must not turn
+    // it into one of its own, or the lookup could not tell a throttling source from a dead one.
+    const refused = new LookupWaitError();
+    const fake = new FakeFetch()
+      .on('POST', QUERYBATCH, new Response('slow down', { status: 429 }))
+      .on('GET', VULN(ID), new Response('slow down', { status: 429 }));
+    const waiting = new OsvClient(
+      new HttpClient({
+        policy: new EgressPolicy(),
+        userAgent: 'baip-lens/test',
+        fetch: fake.fetch,
+        maxRetries: 2,
+        sleep: () => Promise.reject(refused),
+      }),
+    );
+    await expect(waiting.queryBatch(QUERY)).rejects.toBe(refused);
+    await expect(waiting.advisory(ID, new Set())).rejects.toBe(refused);
+    // Each was sent once: the wait before the second try is what was refused.
+    expect(fake.calls).toHaveLength(2);
+  });
 });
 
 describe('what the client of the lookup can reach', () => {
@@ -693,6 +783,11 @@ describe('what the client of the lookup can reach', () => {
       { url: new URL('https://api.cf.example.org/v3/apps') },
       { url: new URL('https://osv.dev/v1/querybatch'), method: 'POST', body: '{}' },
       { url: new URL('http://api.osv.dev/v1/vulns/x') },
+      // Neither request has a query string, and none is let through: not even an empty one.
+      { url: new URL('https://api.osv.dev/v1/querybatch?x=1'), method: 'POST', body: '{}' },
+      { url: new URL('https://api.osv.dev/v1/querybatch?'), method: 'POST', body: '{}' },
+      { url: new URL('https://api.osv.dev/v1/vulns/x?x=1') },
+      { url: new URL('https://api.osv.dev/v1/vulns/x?') },
       {
         url: new URL('https://api.osv.dev/v1/querybatch'),
         method: 'POST',

@@ -85,6 +85,11 @@ export interface FakeSshServer {
   /** Session channel requests: 'sftp', 'exec', 'shell', 'pty', 'env', 'tcpip', ... */
   channels: string[];
   requests: SftpRequest[];
+  /**
+   * The files the server holds open right now, over all sessions. Back at
+   * zero once a session has closed its files, or has ended with files open.
+   */
+  openFiles: number;
   close(): Promise<void>;
 }
 
@@ -197,17 +202,41 @@ interface ServeOptions {
   /** Called at an LSTAT of a path under `node_modules` instead of answering it, when the session is to be lost there. */
   cutLstat?: () => void;
   delayMs?: number;
+  /** Called with 1 when the session has opened a file, and with -1 once that file is closed. */
+  counted?: (change: 1 | -1) => void;
 }
 
+/**
+ * Serves one SFTP session. Returns what ends it on the server's side: the
+ * files the session still has open are closed.
+ */
 function serveSftp(
   channel: SFTPWrapper,
   appDir: string,
   record: (r: Omit<SftpRequest, 'username'>) => void,
-  { cut, cutRead, cutLstat, delayMs = 0 }: ServeOptions = {},
-): void {
+  { cut, cutRead, cutLstat, delayMs = 0, counted = () => undefined }: ServeOptions = {},
+): () => void {
   const sftp = answersOf(channel, delayMs);
   const files = new Map<string, { file: FileHandle; path: string }>();
   const dirs = new Map<string, { path: string; done: boolean }>();
+  /*
+   * A session that is cut, or whose client hangs up without a CLOSE, leaves
+   * its handles behind. They are closed here, as a real SFTP server closes
+   * them: a file handle that is only collected as garbage makes Node warn
+   * ("Closing file descriptor … on garbage collection"), and a later Node
+   * throw.
+   */
+  let ended = false;
+  const close = (file: FileHandle): Promise<void> => file.close().catch(() => undefined);
+  const release = (file: FileHandle): void => void close(file).then(() => counted(-1));
+  const end = (): void => {
+    ended = true;
+    for (const { file } of files.values()) release(file);
+    files.clear();
+    dirs.clear();
+  };
+  channel.on('end', end);
+  channel.on('close', end);
   let next = 0;
   const newHandle = (): Buffer => Buffer.from(String((next += 1)));
   const local = (path: string): string | null => {
@@ -234,8 +263,11 @@ function serveSftp(
     if (path === null || flagText !== 'r') return sftp.status(reqid, STATUS.FAILURE);
     open(path, 'r').then(
       (file) => {
+        // Opened for a session that has ended meanwhile: nobody is left to close it.
+        if (ended) return void close(file);
         const handle = newHandle();
         files.set(handle.toString(), { file, path: filename });
+        counted(1);
         sftp.handle(reqid, handle);
       },
       () => sftp.status(reqid, STATUS.NO_SUCH_FILE),
@@ -330,9 +362,11 @@ function serveSftp(
     record({ type: 'CLOSE', path: file?.path ?? dirs.get(key)?.path });
     files.delete(key);
     dirs.delete(key);
-    if (file) void file.file.close().catch(() => undefined);
+    if (file) release(file.file);
     sftp.status(reqid, STATUS.OK);
   });
+
+  return end;
 }
 
 export async function startFakeSsh(options: FakeSshOptions): Promise<FakeSshServer> {
@@ -345,6 +379,7 @@ export async function startFakeSsh(options: FakeSshOptions): Promise<FakeSshServ
     logins: [],
     channels: [],
     requests: [],
+    openFiles: 0,
   };
   const clients = new Set<Connection>();
   const server = new Server({ hostKeys: [key.private] }, (client) => {
@@ -383,12 +418,20 @@ export async function startFakeSsh(options: FakeSshOptions): Promise<FakeSshServ
           state.channels.push('sftp');
           if (login === undefined) return;
           const { username, appDir } = login;
-          serveSftp(acceptSftp(), appDir, (r) => state.requests.push({ ...r, username }), {
-            cut: apps.dropOnOpen?.includes(username) ? () => client.end() : undefined,
-            cutRead: apps.dropOnRead?.includes(username) ? () => client.end() : undefined,
-            cutLstat: apps.dropOnLstat?.includes(username) ? () => client.end() : undefined,
-            delayMs: apps.delayMs,
-          });
+          const end = serveSftp(
+            acceptSftp(),
+            appDir,
+            (r) => state.requests.push({ ...r, username }),
+            {
+              cut: apps.dropOnOpen?.includes(username) ? () => client.end() : undefined,
+              cutRead: apps.dropOnRead?.includes(username) ? () => client.end() : undefined,
+              cutLstat: apps.dropOnLstat?.includes(username) ? () => client.end() : undefined,
+              delayMs: apps.delayMs,
+              counted: (change) => (state.openFiles += change),
+            },
+          );
+          // The connection is gone, whoever ended it: so is everything its session had open.
+          client.on('close', end);
         });
         for (const name of ['exec', 'shell', 'pty', 'env', 'subsystem', 'x11'] as const) {
           session.on(name as 'exec', (_accept: unknown, reject: () => void) => {
