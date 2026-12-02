@@ -320,6 +320,58 @@ describe('what a project scan says it did', () => {
     expect(last(looking(null, null))).toBe(FILES_ONLY);
   });
 
+  /*
+   * A scan whose lockfiles held no public package (no lockfile, a yarn lockfile only, every
+   * package from a company registry) made no request, and still records both lookups as ran.
+   * The report counts the packages that were asked about, and the sentence follows the count.
+   */
+  describe('when the lookup had no package to ask about', () => {
+    /** The report with this count of packages; without one, as an earlier version wrote it. */
+    function counting(count: number | undefined, base: ReportData = project): ReportData {
+      const summary = { ...base.summary };
+      delete summary.packagesLookedUp;
+      if (count !== undefined) summary.packagesLookedUp = count;
+      return { ...base, summary };
+    }
+
+    it('has the count in the sample: its nine public packages were asked about', () => {
+      expect(project.summary.packagesLookedUp).toBe(9);
+      expect(last(project)).toBe(asked('OSV.dev and the npm registry'));
+    });
+
+    it('says that only files were read, although both lookups are recorded as ran', () => {
+      const none = counting(0);
+      expect(
+        none.checks.filter((c) => c.id === OSV || c.id === REGISTRY).map((c) => c.status),
+      ).toEqual(['ran', 'ran']);
+      expect(none.options.dependencyCheck).toBe(true);
+      expect(last(none)).toBe(FILES_ONLY);
+      expect(startHereSentences(none).join(' ')).not.toMatch(/OSV\.dev|npm registry|looked/);
+    });
+
+    it('names the sources as soon as one package was asked about', () => {
+      expect(last(counting(1))).toBe(asked('OSV.dev and the npm registry'));
+      expect(last(looking('ran', 'dependency_skipped', counting(1)))).toBe(asked('OSV.dev'));
+    });
+
+    it('reads a report without the count as before: by its checks', () => {
+      const before = counting(undefined);
+      expect(before.summary).not.toHaveProperty('packagesLookedUp');
+      expect(last(before)).toBe(asked('OSV.dev and the npm registry'));
+      expect(last(looking('ran', null, before))).toBe(asked('OSV.dev'));
+      expect(last(looking('disabled', 'disabled', before))).toBe(FILES_ONLY);
+    });
+
+    it('says the same of deployed apps: only their files were read', () => {
+      expect(last(deployed(counting(0), 'acme-srv'))).toBe(
+        'Nothing in your project was changed: this scan only read files of the deployed app.',
+      );
+      expect(last(deployed(counting(0), 'acme-srv', 'acme-ui'))).toBe(
+        'Nothing in your project was changed: this scan only read files of the deployed apps.',
+      );
+    });
+  });
+
   describe('for deployed apps', () => {
     it('speaks of the files of the deployed app, not of a project folder', () => {
       const one = deployed(project, 'acme-srv');

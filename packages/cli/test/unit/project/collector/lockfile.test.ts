@@ -5,6 +5,7 @@ import {
   type LockfileOptions,
   type LockfileSource,
   MAX_PACKAGES,
+  canMatchPackageName,
   emptyNotKept,
   excludeMatcher,
   parseLockfile,
@@ -1379,5 +1380,89 @@ describe('exclude patterns', () => {
     for (const pattern of ['', 'has space', 'a,b', 'a|b', '(a)', 'a\\b', 'a'.repeat(215)]) {
       expect(pattern).not.toMatch(DEPENDENCY_EXCLUDE_PATTERN);
     }
+  });
+
+  /*
+   * A pattern that can match the name of no package holds nothing back, and a run with it
+   * looks like one that did: the command line refuses it (src/config.ts).
+   */
+  describe('that can match a package name', () => {
+    it.each([
+      ['a name', 'acme-internal'],
+      ['a name in upper case', 'Acme.Tool_1~x'],
+      ['a scoped name', '@acme/billing'],
+      ['a scope with a star', '@acme/*'],
+      ['a scope whose star stands for the slash too', '@acme*'],
+      ['a star alone', '*'],
+      ['two stars', '**'],
+      ['a name in any scope', '@*/core'],
+      ['a name in any scope, the at sign in the star', '*/core'],
+      ['an ending', '*-private'],
+      ['a start', 'acme-*'],
+      ['a middle', '*acme*'],
+      ['a star before the at sign, standing for nothing', '*@acme/tool'],
+      ['a scope and a name with stars', '@ac*me/to*ol'],
+    ])('are told apart: %s can', (_name, pattern) => {
+      expect(pattern).toMatch(DEPENDENCY_EXCLUDE_PATTERN);
+      expect(canMatchPackageName(pattern)).toBe(true);
+    });
+
+    it.each([
+      ['a scope alone', '@acme'],
+      ['a scope with its slash and no name', '@acme/'],
+      ['a scope with a star before the slash and no name', '@ac*/'],
+      ['a path', 'a/b/c'],
+      ['a path with a star', '@acme/*/x'],
+      ['a slash without a scope', 'acme/tool'],
+      ['a scope without a name of its own', '@/tool'],
+      ['a name with its version', 'acme-tool@1.2.3'],
+      ['two at signs', '@@acme/tool'],
+      ['a name that begins with a dot', '.acme'],
+      ['a name that begins with an underscore', '_acme'],
+      ['a scoped name that begins with a dot', '@acme/.tool'],
+      ['a slash alone', '/'],
+      ['an at sign alone', '@'],
+      ['nothing', ''],
+    ])('are told apart: %s cannot', (_name, pattern) => {
+      expect(canMatchPackageName(pattern)).toBe(false);
+      // And the matcher agrees: no name a lockfile step keeps is held back by it.
+      const held = excludeMatcher([pattern]);
+      for (const name of ['@acme/billing', '@acme/tool', 'acme', 'acme-tool', 'tool', 'a', 'b']) {
+        expect(name).toMatch(LOCKED_PACKAGE_NAME_PATTERN);
+        expect(held(name), name).toBe(false);
+      }
+    });
+
+    it('agree with the pattern of kept names for a pattern without a star', () => {
+      const names = [
+        'acme',
+        '@acme/billing',
+        'A-Z',
+        '~x',
+        '-x',
+        '@~a/-b',
+        'a.b_c~d',
+        '@acme',
+        '@acme/',
+        'a/b',
+        '.x',
+        '_x',
+        '@.a/b',
+        '@a/_b',
+        'a@b',
+        '@a/b/c',
+      ];
+      for (const name of names) {
+        expect(canMatchPackageName(name), name).toBe(LOCKED_PACKAGE_NAME_PATTERN.test(name));
+      }
+    });
+
+    it('take one pass, whatever the pattern holds', () => {
+      const pattern = `@${'*a'.repeat(106)}`;
+      expect(pattern).toMatch(DEPENDENCY_EXCLUDE_PATTERN);
+      const started = Date.now();
+      for (let i = 0; i < 20_000; i += 1) expect(canMatchPackageName(pattern)).toBe(true);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    }, 30_000);
   });
 });

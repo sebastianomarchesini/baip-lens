@@ -728,8 +728,8 @@ describe('the two sources of the lookup', () => {
 describe('a source that makes the lookup wait', () => {
   const NOW = new Date('2026-09-29T00:00:00.000Z');
   const TEN_MINUTES = 10 * 60_000;
-  const REGISTRY_WAITED = 'registry.npmjs.org made the lookup wait more than 10 minutes in total';
-  const OSV_WAITED = 'api.osv.dev made the lookup wait more than 10 minutes in total';
+  const REGISTRY_WAITED = 'registry.npmjs.org asked the lookup to wait more than 10 minutes in all';
+  const OSV_WAITED = 'api.osv.dev asked the lookup to wait more than 10 minutes in all';
   const VULNERABLE_MERGE = {
     name: 'baip-fixture-merge',
     version: '4.17.20',

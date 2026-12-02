@@ -272,6 +272,16 @@ async function runDoctorCommand(io: CliIo, options: Record<string, unknown>): Pr
   return checks.every((c) => c.ok) ? EXIT.ok : EXIT.error;
 }
 
+/**
+ * `--dependency-exclude` given more than once: the lists are joined into one,
+ * so that each of them holds its packages back. Without this the last flag
+ * would replace the ones before it, and the packages they named would be
+ * looked up.
+ */
+function joinLists(list: string, before: string | undefined): string {
+  return before === undefined ? list : `${before},${list}`;
+}
+
 const GUIDED_HINT =
   'No arguments: guided mode starts when a person is at the terminal. In scripts, use `baip-lens scan --api <url> --org <name>`.\n';
 
@@ -341,7 +351,8 @@ function buildProgram(io: CliIo, setExit: (code: number) => void): Command {
     .option('--no-dependency-check', 'do not look up npm packages on OSV.dev and the npm registry')
     .option(
       '--dependency-exclude <list>',
-      'comma-separated package names or patterns such as @acme/* that are never looked up and never kept from a lockfile',
+      'comma-separated package names or patterns such as @acme/* that are never looked up and never kept from a lockfile (the flag may be repeated)',
+      joinLists,
     )
     .option('--out <dir>', 'output directory', './reports')
     .option('--format <list>', 'report formats: html,json,csv,sarif', DEFAULT_FORMATS)

@@ -111,6 +111,13 @@ describe('sample project data', () => {
         ]),
     ).toEqual(ACME_DEPRECATED);
     expect(snapshot.checks.every((check) => check.status === 'ran')).toBe(true);
+    // The report counts the packages that were asked about: the Overview of the HTML report
+    // names the two sources only when there was one.
+    const kept = snapshot.raw.projects.flatMap((project) => project.dependencies?.packages ?? []);
+    expect(kept.length).toBeGreaterThan(0);
+    expect(toReportData(snapshot).summary.packagesLookedUp).toBe(
+      new Set(kept.map((item) => `${item.name}@${item.version}`)).size,
+    );
 
     // Nothing of a registry document but the two fields that are read is in the sample: not the
     // people it names, and not what was taken out of the message.

@@ -46,6 +46,8 @@ describe('0.1.0 snapshot compatibility', () => {
     const data = toReportData(reanalyze(SnapshotSchema.parse(legacy)));
     expect(ReportDataSchema.safeParse(data).success).toBe(true);
     expect(data.summary).toMatchObject({ apps: 8, projects: 0, findings: 3 });
+    // Nothing was looked up, so the summary holds no count of packages that were.
+    expect(data.summary).not.toHaveProperty('packagesLookedUp');
   });
 });
 
@@ -97,6 +99,7 @@ describe('0.3.1 project snapshot compatibility', () => {
     const data = toReportData(reanalyze(SnapshotSchema.parse(legacyProject)));
     expect(ReportDataSchema.safeParse(data).success).toBe(true);
     expect(data.summary).toMatchObject({ apps: 0, projects: 1, findings: 17, checksSkipped: 0 });
+    expect(data.summary).not.toHaveProperty('packagesLookedUp');
     // Every report names every rule this version knows; whether one ran is in `checks`.
     expect(data.rules.map((rule) => rule.id)).toContain('DEP_LOCKFILE_MISSING');
     expect(data.checks.map((check) => check.id)).not.toContain('rule.DEP_LOCKFILE_MISSING');

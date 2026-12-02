@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   DEPENDENCY_EXCLUDE_PATTERN,
   MAX_DEPENDENCY_EXCLUDES,
+  canMatchPackageName,
 } from './collectors/project/lockfile.js';
 import { toApiEndpoint } from './guided/regions.js';
 import { ConfigError } from './http/errors.js';
@@ -97,16 +98,27 @@ const DEPENDENCY_EXCLUDE_HELP =
   '--dependency-exclude needs package names or patterns such as @acme/*, separated by commas ' +
   '(letters, digits and "@", "/", ".", "_", "~", "-", "*"; at most 214 characters each)';
 
+const DEPENDENCY_EXCLUDE_NO_NAME =
+  '--dependency-exclude holds a pattern that no npm package name can match: write a package ' +
+  'as its full name (tool, @acme/tool) and a scope as @acme/*';
+
 /**
  * `--dependency-exclude`: the patterns of the list, trimmed. A pattern that
  * is not one is refused, not skipped: a package the user wanted to keep at
- * home would otherwise be looked up. The message does not repeat the value,
- * which may name a private scope.
+ * home would otherwise be looked up. So is a pattern that can match the name
+ * of no package, such as a scope without `/*` (`@acme`): it would hold
+ * nothing back, without a word. The message does not repeat the value, which
+ * may name a private scope. When the flag is given more than once,
+ * `src/main.ts` joins its lists with commas before they come here.
  */
 const DependencyExcludeSchema = z.string().transform((value, ctx): string[] => {
   const patterns = value.split(',').map((pattern) => pattern.trim());
   if (patterns.some((pattern) => !DEPENDENCY_EXCLUDE_PATTERN.test(pattern))) {
     ctx.addIssue({ code: 'custom', message: DEPENDENCY_EXCLUDE_HELP });
+    return z.NEVER;
+  }
+  if (!patterns.every(canMatchPackageName)) {
+    ctx.addIssue({ code: 'custom', message: DEPENDENCY_EXCLUDE_NO_NAME });
     return z.NEVER;
   }
   if (patterns.length > MAX_DEPENDENCY_EXCLUDES) {

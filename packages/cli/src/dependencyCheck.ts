@@ -88,7 +88,7 @@ class SourceWaits {
 
   constructor(private readonly sleep: Sleep) {}
 
-  /** The next source is asked: it starts at zero, whatever the one before it made the lookup wait. */
+  /** The next source is asked: it starts at zero, whatever the one before it asked the lookup to wait. */
   begin(): void {
     this.waited = 0;
     this.refused = false;
@@ -225,7 +225,7 @@ async function lookUp(
   });
   const asking: Asking = { packages, recorder, http, waits, log };
   // One source after the other, each with its own check and its own waits: what one of
-  // them could not answer, or made the lookup wait, takes nothing from the other.
+  // them could not answer, or asked the lookup to wait, takes nothing from the other.
   const tables = await askOsv(asking);
   const deprecations = await askRegistry(asking);
   return { ...tables, deprecations };

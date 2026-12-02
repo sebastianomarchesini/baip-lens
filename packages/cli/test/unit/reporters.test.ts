@@ -36,6 +36,10 @@ async function acmeReport() {
   return toReportData(snapshot);
 }
 
+/** The summary of the report data as the JSON report writes it. */
+const renderJsonSummary = (data: ReturnType<typeof toReportData>): string =>
+  JSON.stringify(data.summary);
+
 /** A project report with two findings of one rule at two locations. */
 function projectReport() {
   const rule: Analyzer = {
@@ -508,6 +512,63 @@ describe('the message of a SARIF result', () => {
     }
     // No two of them read alike any more.
     expect(new Set(ofPackages.map((result) => result.message.text)).size).toBe(BEFORE.length);
+  });
+});
+
+/*
+ * The one number of the report data that says whether a project scan asked
+ * anybody about a package. The Overview of the HTML report names OSV.dev and
+ * the npm registry only when it is above zero: a scan whose lockfiles held no
+ * public package made no request, and its two lookup checks still read `ran`.
+ */
+describe('the count of the packages a lookup asked about', () => {
+  const golden = new URL('../fixtures/sample-project-snapshot.json', import.meta.url);
+  const sample = async (): Promise<Snapshot> =>
+    SnapshotSchema.parse(JSON.parse(await readFile(golden, 'utf8')));
+
+  it('is the number of distinct package versions the lockfile step kept', async () => {
+    const snapshot = await sample();
+    expect(snapshot.options.dependencyCheck).toBe(true);
+    const kept = snapshot.raw.projects[0]?.dependencies?.packages ?? [];
+    expect(kept).toHaveLength(9);
+    expect(toReportData(snapshot).summary.packagesLookedUp).toBe(9);
+  });
+
+  it('counts a package version once, however many projects and lockfiles hold it', async () => {
+    const snapshot = await sample();
+    const [project] = snapshot.raw.projects;
+    const twin = { ...project!, id: 'acme-twin' };
+    const twice = { ...snapshot, raw: { ...snapshot.raw, projects: [project!, twin] } };
+    expect(toReportData(twice).summary.packagesLookedUp).toBe(9);
+  });
+
+  it('is zero when no package was kept: the checks ran, and nothing was asked', async () => {
+    const snapshot = await sample();
+    const [project] = snapshot.raw.projects;
+    const dependencies = { ...project!.dependencies!, packages: [] };
+    for (const emptied of [
+      { ...project!, dependencies },
+      { ...project!, dependencies: null },
+    ]) {
+      const none = { ...snapshot, raw: { ...snapshot.raw, projects: [emptied] } };
+      expect(toReportData(none).summary.packagesLookedUp).toBe(0);
+    }
+  });
+
+  it('is not there when the lookup was off, for a project and for a landscape', async () => {
+    const snapshot = await sample();
+    const off = { ...snapshot, options: { ...snapshot.options, dependencyCheck: false } };
+    expect(toReportData(off).summary).not.toHaveProperty('packagesLookedUp');
+    expect(renderJsonSummary(toReportData(off))).not.toContain('packagesLookedUp');
+    expect((await acmeReport()).summary).not.toHaveProperty('packagesLookedUp');
+  });
+
+  it('is a number and nothing else: the summary names no package', async () => {
+    const snapshot = await sample();
+    const summary = renderJsonSummary(toReportData(snapshot));
+    for (const { name } of snapshot.raw.projects[0]?.dependencies?.packages ?? []) {
+      expect(summary, name).not.toContain(name);
+    }
   });
 });
 

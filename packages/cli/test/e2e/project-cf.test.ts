@@ -2811,6 +2811,27 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
     expect(notChecked?.evidence).toMatchObject({ excluded: 2, checked: 2 });
   });
 
+  it('adds the lists up when --dependency-exclude is given twice: neither is dropped', async () => {
+    const r = await run({
+      args: [
+        '--dependency-exclude',
+        '@baip-fixture/*',
+        '--dependency-exclude',
+        'baip-fixture-MERGE',
+      ],
+    });
+    expect(r.code, r.err).toBe(EXIT.ok);
+    expectOnlyPublicPackagesSent(r, ['baip-fixture-server@2.4.1', 'baip-fixture-watcher@2.3.3']);
+    expect(sentToOsv(r)).not.toContain('odata');
+    expect(sentToOsv(r)).not.toContain('merge');
+    expect(r.err).toContain(DISCLOSURE(2));
+    const [project] = await lockedProjects(r.outDir);
+    expect(project?.dependencies.lockfiles).toMatchObject([
+      { kind: 'hidden', status: 'read', kept: 2, notKept: { excluded: 2, otherRegistry: 1 } },
+    ]);
+    expect(`${r.out}${r.err}`).not.toMatch(/odata|baip-fixture-merge|@baip-fixture/i);
+  });
+
   it('holds them back from every app of a project run', async () => {
     const r = await run({
       space: await lockedPair(),
@@ -2840,6 +2861,18 @@ describe('baip-lens project --cf and the lookup of the installed packages on OSV
     const r = await run({ args: ['--dependency-exclude', '@acme/* internal'] });
     expect(r.code).toBe(EXIT.error);
     expect(r.err).toContain('--dependency-exclude needs package names or patterns such as @acme/*');
+    expect(r.fake.calls).toEqual([]);
+    expect(r.server.connections).toBe(0);
+    expect(await readdir(r.outDir)).toEqual([]);
+  });
+
+  it('refuses a --dependency-exclude that can match no package name before it signs in anywhere', async () => {
+    const r = await run({ args: ['--dependency-exclude', '@acme-private'] });
+    expect(r.code).toBe(EXIT.error);
+    expect(r.err).toContain(
+      '--dependency-exclude holds a pattern that no npm package name can match',
+    );
+    expect(r.err).not.toContain('acme-private');
     expect(r.fake.calls).toEqual([]);
     expect(r.server.connections).toBe(0);
     expect(await readdir(r.outDir)).toEqual([]);

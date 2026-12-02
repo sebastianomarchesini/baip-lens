@@ -82,6 +82,61 @@ export type NpmLockfileKind = Exclude<LockfileKind, 'yarn' | 'pnpm'>;
 export const DEPENDENCY_EXCLUDE_PATTERN = /^[A-Za-z0-9@/._~*-]{1,214}$/;
 export const MAX_DEPENDENCY_EXCLUDES = 100;
 
+/** Where a reader of a package name stands: `LOCKED_PACKAGE_NAME_PATTERN`, one character at a time. */
+type NamePlace = 'start' | 'scopeStart' | 'scope' | 'nameStart' | 'scopedName' | 'plainName';
+
+/** The places any run of characters can lead to from a place, the place itself included: what `*` stands for. */
+const REACHABLE: Record<NamePlace, readonly NamePlace[]> = {
+  start: ['start', 'scopeStart', 'scope', 'nameStart', 'scopedName', 'plainName'],
+  scopeStart: ['scopeStart', 'scope', 'nameStart', 'scopedName'],
+  scope: ['scope', 'nameStart', 'scopedName'],
+  nameStart: ['nameStart', 'scopedName'],
+  scopedName: ['scopedName'],
+  plainName: ['plainName'],
+};
+
+/** The place after one more character of a name, or none when no name goes on like that. */
+function nextPlace(place: NamePlace, character: string): NamePlace | undefined {
+  const first = /^[a-z0-9~-]$/.test(character);
+  const further = first || character === '.' || character === '_';
+  switch (place) {
+    case 'start':
+      return character === '@' ? 'scopeStart' : first ? 'plainName' : undefined;
+    case 'scopeStart':
+      return first ? 'scope' : undefined;
+    case 'scope':
+      return character === '/' ? 'nameStart' : further ? 'scope' : undefined;
+    case 'nameStart':
+      return first ? 'scopedName' : undefined;
+    default:
+      return further ? place : undefined;
+  }
+}
+
+/**
+ * Whether a `--dependency-exclude` pattern can match the name of a package a
+ * lockfile step keeps (`LOCKED_PACKAGE_NAME_PATTERN`). A scope alone
+ * (`@acme`, `@acme/`) or a path (`a/b/c`) is the name of no package: such a
+ * pattern would hold nothing back, and say nothing. One pass over the
+ * pattern, with the few places a name can be at; no backtracking.
+ */
+export function canMatchPackageName(pattern: string): boolean {
+  let places = new Set<NamePlace>(['start']);
+  for (const character of pattern.toLowerCase()) {
+    const next = new Set<NamePlace>();
+    for (const place of places) {
+      if (character === '*') {
+        for (const reached of REACHABLE[place]) next.add(reached);
+      } else {
+        const reached = nextPlace(place, character);
+        if (reached !== undefined) next.add(reached);
+      }
+    }
+    places = next;
+  }
+  return places.has('scopedName') || places.has('plainName');
+}
+
 export interface LockfileSource {
   /** The lockfile's path relative to the project root. */
   file: string;

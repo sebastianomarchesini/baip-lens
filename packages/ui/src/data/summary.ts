@@ -191,15 +191,21 @@ const NOT_ASKED: readonly (string | undefined)[] = ['disabled', 'dependency_skip
 
 /**
  * The sources this scan asked, by name. A source counts as asked when the
- * lookup was on and the report holds the check of that source, unless the
- * check was skipped before any request: turned off, or left out because the
- * lockfiles were not read. A check skipped for another reason (the source
- * could not be reached, or sent something unexpected) was asked: names may
- * have been sent. A report written before a source was built has no check
- * for it, and that source is not named.
+ * lookup was on, had a package to ask about, and the report holds the check
+ * of that source, unless the check was skipped before any request: turned
+ * off, or left out because the lockfiles were not read. A check skipped for
+ * another reason (the source could not be reached, or sent something
+ * unexpected) was asked: names may have been sent. A report written before a
+ * source was built has no check for it, and that source is not named.
+ *
+ * A scan whose lockfiles held no public package made no request, and records
+ * both checks as ran: `summary.packagesLookedUp` is then 0, and no source is
+ * named. A report written before that count was has none, and reads as
+ * before: by its checks alone.
  */
 function sourcesAsked(data: ReportData): string[] {
   if (!data.options.dependencyCheck) return [];
+  if (data.summary.packagesLookedUp === 0) return [];
   return LOOKUP_SOURCES.filter(({ check }) =>
     data.checks.some(
       (c) => c.id === check && !(c.status === 'skipped' && NOT_ASKED.includes(c.reasonCode)),

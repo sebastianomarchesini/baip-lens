@@ -302,6 +302,8 @@ describe('collectOsv', () => {
     });
 
     it(`reads ${MAX_QUERY_PAGES} pages, and gives up on a package that never ends`, async () => {
+      // The number the documentation quotes: a batch is asked at most ten times (SEC-38).
+      expect(MAX_QUERY_PAGES).toBe(10);
       const fits = paged(MAX_QUERY_PAGES);
       const tables = await collect(fits, [MERGE]);
       expect(tables.vulnerablePackages[0]?.advisories).toHaveLength(MAX_QUERY_PAGES);
@@ -789,10 +791,10 @@ describe('collectOsv', () => {
    * past its bound (src/dependencyCheck.ts): the HTTP client then ends the
    * request with a `LookupWaitError`. Here every wait is refused.
    */
-  describe('when OSV.dev makes the lookup wait longer than it may', () => {
+  describe('when OSV.dev asks the lookup to wait longer than it may', () => {
     const WAITED: [string, string] = [
       'unavailable',
-      'api.osv.dev made the lookup wait more than 10 minutes in total',
+      'api.osv.dev asked the lookup to wait more than 10 minutes in all',
     ];
     const slowDown = (): Response =>
       new Response('{"message":"POISON_osv_message"}', {
@@ -832,7 +834,7 @@ describe('collectOsv', () => {
     it('says the bound and the host, and nothing a server sent', () => {
       expect(MAX_WAIT_MS).toBe(10 * 60_000);
       expect(waitedTooLong('source.example')).toBe(
-        'source.example made the lookup wait more than 10 minutes in total',
+        'source.example asked the lookup to wait more than 10 minutes in all',
       );
       expect(new LookupWaitError().message).not.toMatch(/POISON|429|retry/i);
     });

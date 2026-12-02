@@ -176,6 +176,19 @@ const terminal = (r: Run): string =>
     .join('\n');
 
 const check = (r: Run, id: string) => r.snapshot.checks.find((item) => item.id === id);
+/** The summary of a JSON report; the HTML report embeds the same data. */
+const summaryOf = (json: string | undefined): Record<string, unknown> =>
+  (JSON.parse(json ?? '{}') as { summary: Record<string, unknown> }).summary;
+/**
+ * How many packages the report says the lookup had to ask about. The Overview
+ * of the HTML report names the two sources only when this is above zero.
+ */
+const lookedUp = (r: Run): unknown => summaryOf(r.files['baip-lens-report.json']).packagesLookedUp;
+/** The data of the HTML report: the JSON the page embeds. */
+const htmlData = (r: Run): string | undefined =>
+  (r.files['baip-lens-report.html'] ?? '').match(
+    /<script type="application\/json" id="baip-lens-data">(.*?)<\/script>/s,
+  )?.[1];
 const skipped = (r: Run) => r.snapshot.checks.filter((item) => item.status === 'skipped');
 /** The skipped checks of the scan itself; a rule that needs one of them is skipped with it. */
 const skippedCollectors = (r: Run) => skipped(r).filter((item) => item.id.startsWith('collect.'));
@@ -246,6 +259,8 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       `GET ${OSV_HOST}/v1/vulns/${A3}`,
     ]);
     expect(askedPackages(r.fake)).toEqual(ASKED);
+    // The report counts them: that many packages were asked about, each once.
+    expect(lookedUp(r)).toBe(ASKED.length);
     expect(JSON.parse(r.fake.calls[0]?.body ?? '{}')).toEqual({
       queries: ACME_PUBLIC_PACKAGES.map(({ name, version }) => ({
         package: { name, ecosystem: 'npm' },
@@ -423,6 +438,10 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
     expect(second.checks).toEqual(first.checks);
     expect(second.checks).toContainEqual({ ...OSV_CHECK, status: 'ran' });
     expect(second.options.dependencyCheck).toBe(true);
+    // The count of the packages that were asked about is read from the snapshot again.
+    expect(summaryOf(await readFile(join(again, 'baip-lens-report.json'), 'utf8'))).toEqual(
+      summaryOf(r.files['baip-lens-report.json']),
+    );
     expect(out).toContain('Scanned project acme-incidents');
   });
 
@@ -433,6 +452,10 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       expect(offline.err).not.toContain('Looking up');
       expect(offline.err).not.toContain('api.osv.dev:');
       expect(offline.err).not.toContain('registry.npmjs.org');
+      // No lookup, so the report holds no count of packages that were asked about.
+      expect(summaryOf(offline.files['baip-lens-report.json'])).not.toHaveProperty(
+        'packagesLookedUp',
+      );
     });
 
     it('records the lookup as turned off, in the snapshot, the reports and the terminal', () => {
@@ -537,6 +560,83 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       expect(x.snapshot.options).toEqual(r.snapshot.options);
     });
 
+    it('adds the lists up when the flag is given more than once: no list is dropped', async () => {
+      // The same patterns as above, one flag each: the last one must not replace the others.
+      const x = await scan(
+        fixture.root,
+        osvFetch(SCRIPT),
+        '--dependency-exclude',
+        '@baip-fixture/*',
+        '--dependency-exclude',
+        'baip-fixture-MERGE',
+        '--dependency-exclude',
+        '*-queue',
+      );
+      expect(x.code, x.err).toBe(EXIT.ok);
+      const kept = ASKED.filter((item) => !/odata|merge|queue/.test(item));
+      expect(kept).toHaveLength(5);
+      expect(askedPackages(x.fake)).toEqual(kept);
+      expect(askedVersions(x.fake)).toEqual(kept);
+      expect(askedAdvisories(x.fake)).toEqual([]);
+      // Not one of the names of any of the three flags is in a request.
+      expect(sent(x.fake)).not.toMatch(/odata|merge|queue/);
+      expect(x.err).toContain(`${DISCLOSURE(5)}\n`);
+      const dependencies = x.snapshot.raw.projects[0]?.dependencies;
+      expect(dependencies?.packages.map((item) => `${item.name}@${item.version}`)).toEqual(kept);
+      expect(dependencies?.lockfiles[0]).toMatchObject({ kept: 5, notKept: { excluded: 4 } });
+      const notChecked = x.snapshot.findings.find((f) => f.id === 'DEP_NOT_CHECKED');
+      expect(notChecked?.evidence).toMatchObject({ excluded: 4, checked: 5 });
+      expect(findingIds(x)).not.toContain('DEP_KNOWN_CVE');
+      for (const [name, content] of Object.entries({ ...x.files, terminal: terminal(x) })) {
+        expect(content, name).not.toMatch(
+          /baip-fixture\/odata|baip-fixture-merge|baip-fixture-queue/i,
+        );
+      }
+    });
+
+    it.each([
+      ['a scope without /*', '@acme-private'],
+      ['a scope with its slash and no name', '@acme-private/'],
+      [
+        'a good pattern and, in a second flag, a scope without /*',
+        '@acme-private/*',
+        '@acme-private',
+      ],
+    ])(
+      'refuses %s, which would hold nothing back: exit code 2, nothing read, sent or written',
+      async (_name, ...lists) => {
+        const fake = osvFetch();
+        const flags = lists.flatMap((list) => ['--dependency-exclude', list]);
+        const x = await scan(fixture.root, fake, ...flags);
+        expect(x.code).toBe(EXIT.error);
+        expect(x.err).toContain(
+          '--dependency-exclude holds a pattern that no npm package name can match: write a ' +
+            'package as its full name (tool, @acme/tool) and a scope as @acme/*',
+        );
+        expect(x.err).not.toContain('acme-private');
+        expect(fake.calls).toEqual([]);
+        expect(x.files).toEqual({});
+      },
+    );
+
+    it('refuses an empty list in a second flag as well', async () => {
+      const fake = osvFetch();
+      const x = await scan(
+        fixture.root,
+        fake,
+        '--dependency-exclude',
+        '@acme-private/*',
+        '--dependency-exclude',
+        '',
+      );
+      expect(x.code).toBe(EXIT.error);
+      expect(x.err).toContain(
+        '--dependency-exclude needs package names or patterns such as @acme/*',
+      );
+      expect(fake.calls).toEqual([]);
+      expect(x.files).toEqual({});
+    });
+
     it('asks nothing when every public package is held back, and the lookup still ran', async () => {
       const x = await scan(fixture.root, new FakeFetch(), '--dependency-exclude', '*');
       expect(x.code, x.err).toBe(EXIT.ok);
@@ -545,6 +645,8 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
       expect(check(x, 'collect.osv')).toEqual({ ...OSV_CHECK, status: 'ran' });
       expect(check(x, 'collect.npm-deprecations')).toEqual({ ...REGISTRY_CHECK, status: 'ran' });
       expect(x.snapshot.raw.projects[0]?.dependencies?.packages).toEqual([]);
+      // The report says that nothing was asked about, although both checks ran.
+      expect(lookedUp(x)).toBe(0);
     });
 
     it.each([
@@ -584,6 +686,8 @@ describe('baip-lens project --path and the lookup on OSV.dev', () => {
         'POST /v1/querybatch',
       ]);
       expect(Object.keys(down.files)).toHaveLength(6);
+      // The names were sent: the report counts the packages as asked about, answered or not.
+      expect(lookedUp(down)).toBe(ASKED.length);
     });
 
     it('records the lookup as skipped, never as a clean result', () => {
@@ -1384,7 +1488,7 @@ describe('baip-lens project --path and the lookup on the npm registry', () => {
    * ends. The sleep of this test only adds up, so the test does not wait.
    */
   describe('when the registry makes the scan wait for every answer', () => {
-    const WAITED = 'registry.npmjs.org made the lookup wait more than 10 minutes in total';
+    const WAITED = 'registry.npmjs.org asked the lookup to wait more than 10 minutes in all';
     let slow: Run;
     const waits: number[] = [];
 
@@ -2260,6 +2364,10 @@ describe('baip-lens project --path with nothing to look up', () => {
     expect(check(r, 'collect.osv')).toEqual({ ...OSV_CHECK, status: 'ran' });
     expect(check(r, 'collect.npm-deprecations')).toEqual({ ...REGISTRY_CHECK, status: 'ran' });
     expect(r.snapshot.options.dependencyCheck).toBe(true);
+    // Both checks ran and nothing was sent: the report says so with a count of zero, and
+    // its Overview then does not say that packages were looked up.
+    expect(lookedUp(r)).toBe(0);
+    expect(summaryOf(htmlData(r))).toEqual(summaryOf(r.files['baip-lens-report.json']));
     // That the versions are not pinned is said by the rule about the lockfile.
     expect(findingIds(r)).toEqual(['DEP_LOCKFILE_MISSING']);
   });
@@ -2295,6 +2403,8 @@ describe('baip-lens project --path with nothing to look up', () => {
       notKept: { otherRegistry: 2 },
     });
     expect(findingIds(r)).toEqual(['DEP_NOT_CHECKED']);
+    // A project behind a company registry: nothing was asked about, and the report says so.
+    expect(lookedUp(r)).toBe(0);
   });
 
   it('asks about the one public package next to private ones, and names none of those', async () => {
@@ -2330,6 +2440,7 @@ describe('baip-lens project --path with nothing to look up', () => {
     ]);
     expect(sent(fake)).not.toContain('acme');
     expect(r.err).toContain(`${DISCLOSURE(1)}\n`);
+    expect(lookedUp(r)).toBe(1);
   });
 
   it('says how far the registry is for a lockfile of thousands of packages', async () => {

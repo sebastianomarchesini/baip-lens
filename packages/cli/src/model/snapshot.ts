@@ -192,6 +192,14 @@ export const ReportDataSchema = SnapshotSchema.omit({ raw: true }).extend({
     findings: z.number().int().nonnegative(),
     findingsBySeverity: SeverityCountsSchema,
     checksSkipped: z.number().int().nonnegative(),
+    /**
+     * The package versions the lookup of a project scan had to ask its
+     * sources about: the distinct `name@version` pairs the lockfile step
+     * kept, whether or not a source answered. With 0 no request was made.
+     * Absent when the lookup was off (a landscape scan,
+     * `--no-dependency-check`) and in reports written before the count was.
+     */
+    packagesLookedUp: z.number().int().nonnegative().optional(),
   }),
 });
 export type ReportData = z.infer<typeof ReportDataSchema>;

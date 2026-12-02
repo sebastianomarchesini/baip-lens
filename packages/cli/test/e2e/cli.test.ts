@@ -231,6 +231,8 @@ describe('baip-lens CLI', () => {
       '--dependency-exclude <list> comma-separated package names or patterns such as @acme/* ' +
         'that are never looked up and never kept from a lockfile',
     );
+    // Given more than once, its lists add up; the help says that it may be.
+    expect(help).toContain('never kept from a lockfile (the flag may be repeated)');
     expect(c.err()).toBe('');
     expect(unused.calls).toEqual([]);
     // The landscape scan looks no package up, and its help does not say so.

@@ -1273,6 +1273,7 @@
       "low": 6,
       "info": 1
     },
-    "checksSkipped": 0
+    "checksSkipped": 0,
+    "packagesLookedUp": 9
   }
 }

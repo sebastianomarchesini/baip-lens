@@ -1,17 +1,21 @@
 /*
  * What the two lookups of the lockfile packages share (docs/data-sources.md
  * §12.3, §12.4): the list of packages they ask about, the pool that runs
- * their requests, and the bound on the time a source may make them wait.
+ * their requests, and the bound on the waits a source may ask of them.
  * Nothing here makes a request itself.
  */
 
 /**
- * How long one source may make the lookup wait, all its waits added up: the
- * pauses after a failed try, the time a `Retry-After` header asks for, and
- * the pacing when rate-limit headers show a low budget. With one request per
- * package, a source that throttles every request and then answers it would
- * otherwise hold a scan for hours, and nothing is written before the lookup
- * ends.
+ * How long one source may ask the lookup to wait, all the waits it asks for
+ * added up: the pauses after a failed try, the time a `Retry-After` header
+ * asks for, and the pacing when rate-limit headers show a low budget. With
+ * one request per package, a source that throttles every request and then
+ * answers it would otherwise hold a scan for hours, and nothing is written
+ * before the lookup ends.
+ *
+ * It bounds the sum of the waits, not the time on a clock: the wait that
+ * would pass it is refused and never made, and with several requests in
+ * flight the sum is reached in far less time than it names.
  */
 export const MAX_WAIT_MS = 10 * 60_000;
 
@@ -24,13 +28,17 @@ export class LookupWaitError extends Error {
   override readonly name = 'LookupWaitError';
 
   constructor() {
-    super('the lookup was made to wait longer than it may');
+    super('the lookup was asked to wait longer than it may');
   }
 }
 
-/** Why the check of a source is skipped once it used up its waits: fixed words, and the name of the host. */
+/**
+ * Why the check of a source is skipped once it asked for more waiting than it
+ * may: fixed words, and the name of the host. It says what the source asked
+ * for, not what was waited: the wait that would pass the bound is not made.
+ */
 export function waitedTooLong(host: string): string {
-  return `${host} made the lookup wait more than ${MAX_WAIT_MS / 60_000} minutes in total`;
+  return `${host} asked the lookup to wait more than ${MAX_WAIT_MS / 60_000} minutes in all`;
 }
 
 /** A package version to look up: one the lockfile step kept, so one from the public npm registry. */

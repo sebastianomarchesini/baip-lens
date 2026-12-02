@@ -151,6 +151,44 @@ describe('project options for the dependency lookup', () => {
     expect(message).not.toContain('acme-private');
   });
 
+  /*
+   * A pattern of the right characters that can be the name of no package would hold nothing
+   * back, and the packages the user meant would be looked up without a word.
+   */
+  const NO_NAME =
+    '--dependency-exclude holds a pattern that no npm package name can match: write a package ' +
+    'as its full name (tool, @acme/tool) and a scope as @acme/*';
+
+  it.each([
+    ['a scope without /*', '@acme-private'],
+    ['a scope with its slash and nothing after it', '@acme-private/'],
+    ['a path', 'acme-private/billing/core'],
+    ['a name with its version', 'acme-private-billing@1.2.3'],
+    ['one such pattern among good ones', '@acme-private/*, @acme-private ,acme-private-billing'],
+  ])('refuses %s, which can match no package name, in both modes', (_name, dependencyExclude) => {
+    const message = refusal({ path: '.', dependencyExclude });
+    expect(message).toBe(NO_NAME);
+    expect(message).not.toContain('acme-private');
+    expect(refusal({ cf: true, dependencyExclude })).toBe(NO_NAME);
+    // Also when nothing is looked up: the names are then not kept from a lockfile either.
+    expect(refusal({ path: '.', dependencyCheck: false, dependencyExclude })).toBe(NO_NAME);
+  });
+
+  it('takes the forms that can match one: a name, a scoped name, a scope with a star', () => {
+    const list = 'acme-private-billing,@acme-private/core,@acme-private/*,@acme-private*,*-private';
+    expect(parse({ path: '.', dependencyExclude: list }).dependencyExclude).toEqual(
+      list.split(','),
+    );
+  });
+
+  it('takes the lists of a flag that was given more than once as one list, as main joins them', () => {
+    // src/main.ts hands over "first,second": every pattern counts, towards the limit as well.
+    expect(
+      parse({ path: '.', dependencyExclude: '@acme/*,acme-internal' }).dependencyExclude,
+    ).toEqual(['@acme/*', 'acme-internal']);
+    expect(refusal({ path: '.', dependencyExclude: '@acme/*,' })).toBe(PATTERN_HELP);
+  });
+
   it('takes 100 patterns and refuses 101', () => {
     const patterns = Array.from({ length: 101 }, (_, i) => `@acme-${i}/*`);
     expect(

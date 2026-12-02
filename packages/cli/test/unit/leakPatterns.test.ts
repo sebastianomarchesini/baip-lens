@@ -5,8 +5,9 @@ import { ABSOLUTE_PATH, SUSPICIOUS, expectNoLeaks } from '../support/leak.js';
 /*
  * The helper the leak tests rest on, tested itself: a pattern that does not
  * see an address lets every test pass that should have caught it. External
- * text is cleaned by `cleanExternalText`; whatever shape of an e-mail address
- * that function takes out, these patterns must see in an output.
+ * text is cleaned by `cleanExternalText`; the shapes of an e-mail address
+ * that function takes out, these patterns must see in an output. Two shapes
+ * they do not see are known and pinned at the end of the first describe.
  */
 
 /** The names of the patterns that see something in `text`. */
@@ -34,6 +35,12 @@ const ADDRESSES: [string, string][] = [
   ['the small form of the at sign', 'poison\ufe6bexample.com'],
   ['a domain in its ASCII spelling', 'poison@xn--bcher-poison-9db.example'],
   ['a name with a plus and a sub-domain', 'joe+sec@mail.example.org'],
+  ['an address in Markdown emphasis', '_support@example.com_'],
+  ['an address in strong Markdown emphasis', '__jane.poison@example.org__'],
+  [
+    'an address in another script with an underscore after it',
+    '\u0438\u0432\u0430\u043d@\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444_',
+  ],
 ];
 
 describe('the patterns of the leak tests', () => {
@@ -97,6 +104,25 @@ describe('the patterns of the leak tests', () => {
   ])('take %s for no address', (_name, text) => {
     expect(seenIn(text)).toEqual([]);
     expect(() => expectNoLeaks({ report: text }, [])).not.toThrow();
+  });
+
+  it.each([
+    [
+      'a version that is not valid for npm, with an underscore',
+      'baip-fixture-queue@5.0.2-beta.rc_1',
+    ],
+  ])('take %s for an address: an underscore may follow the last label', (_name, text) => {
+    expect(seenIn(text)).toEqual([ANY_FORM]);
+  });
+
+  // Known limits of the helper, not of the product: the cleaning replaces these two shapes,
+  // and the patterns do not see them, because reports are full of what reads the same.
+  it.each([
+    ['a digit directly after the last label', 'Ask jane.poison@example.com2 now'],
+    ['a quoted name without a letter or a digit', 'Ask "!!!"@example.com now'],
+  ])('do not see %s, which the cleaning takes out (known)', (_name, text) => {
+    expect(cleanExternalText(text)).toContain('Ask [e-mail]');
+    expect(seenIn(text)).toEqual([]);
   });
 
   it('give the same answer every time: none of them remembers where it stopped', () => {

@@ -730,10 +730,10 @@ describe('collectDeprecations', () => {
    * goes past its bound (src/dependencyCheck.ts): the HTTP client then ends
    * the request with a `LookupWaitError`. Here every wait is refused.
    */
-  describe('when the registry makes the lookup wait longer than it may', () => {
+  describe('when the registry asks the lookup to wait longer than it may', () => {
     const WAITED: [string, string] = [
       'unavailable',
-      'registry.npmjs.org made the lookup wait more than 10 minutes in total',
+      'registry.npmjs.org asked the lookup to wait more than 10 minutes in all',
     ];
     const slowDown = (): Response =>
       new Response('{"error":"POISON_registry_error"}', {
