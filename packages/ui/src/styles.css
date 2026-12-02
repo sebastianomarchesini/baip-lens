@@ -158,6 +158,16 @@ body {
   gap: 0.5rem;
 }
 
+/*
+ * The heading of a package finding begins with "<package>@<version>", which
+ * can be one long word without a hyphen. It wraps inside the word at phone
+ * width; without this the title would cut it off, and the version with it.
+ */
+.finding-header ui5-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .finding-app {
   color: var(--sapContent_LabelColor);
 }

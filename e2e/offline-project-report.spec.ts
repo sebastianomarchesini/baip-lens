@@ -1,5 +1,6 @@
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { isolate } from './isolate.js';
 
@@ -102,4 +103,93 @@ test('the project report is usable at phone width without horizontal page scroll
   await expect(status).toBeInViewport({ ratio: 1 });
   const space = row.locator('[data-column-id-cell-text="space"]', { hasText: 'project' });
   await expect(space).toBeInViewport({ ratio: 1 });
+});
+
+/** The report data as the CLI embeds it in the page (packages/cli/src/reporters/html.ts). */
+const EMBEDDED = /(<script type="application\/json" id="baip-lens-data">)([\s\S]*?)(<\/script>)/;
+
+/** JSON that cannot end the script element it stands in, as the CLI writes it. */
+function scriptSafe(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+/*
+ * The heading of a package finding begins with "<package>@<version>". A lockfile can hold
+ * a name of 214 characters and a version of 64, and a name without a hyphen is one word to
+ * a browser: it has to wrap inside the word, or the title cuts it off and the version with it.
+ */
+test('a long package name wraps in the heading of its finding and is not cut off', async ({
+  page,
+  context,
+}, testInfo) => {
+  const { external, errors } = await isolate(context, page);
+  const html = await readFile(fileURLToPath(REPORT), 'utf8');
+  const embedded = EMBEDDED.exec(html);
+  expect(embedded, 'the report data in the page').not.toBeNull();
+  const data = JSON.parse(embedded![2]!) as {
+    findings: { id: string; title: string; evidence: Record<string, unknown> }[];
+  };
+  const packages: [name: string, version: string][] = [
+    ['fixture_package_name_with_underscores_only_here', '10.11.12'],
+    ['@fixture_scope/fixture.package.name.with.dots.only', '2.0.0-beta.1'],
+    ['fixturepackagenamewithoutanyseparatoratall', '1.0.0'],
+    ['f'.repeat(214), `1.0.0-${'b'.repeat(58)}`],
+  ];
+  const ofPackages = data.findings.filter(
+    (finding) => finding.id === 'DEP_KNOWN_CVE' || finding.id === 'DEP_DEPRECATED',
+  );
+  expect(ofPackages.length).toBeGreaterThanOrEqual(packages.length);
+  const expected = packages.map(([name, version], index) => {
+    const finding = ofPackages[index]!;
+    finding.evidence.package = name;
+    finding.evidence.version = version;
+    finding.evidence.subject = `${name}@${version}`;
+    return `${name}@${version}: ${finding.title}`;
+  });
+  const file = testInfo.outputPath('long-package-names.html');
+  await writeFile(
+    file,
+    html.replace(EMBEDDED, (_all, open: string, _json: string, close: string) => {
+      return `${open}${scriptSafe(data)}${close}`;
+    }),
+  );
+
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${pathToFileURL(file).href}#/findings`);
+    await expect(page.getByRole('article')).toHaveCount(26);
+    await page.waitForTimeout(300);
+    const headings = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.finding-header ui5-title')].map((title) => {
+          // What the title draws its text in; when it is wider than the room it has, the rest is cut off.
+          const shown = title.shadowRoot?.querySelector('h1, h2, h3, h4, h5, h6');
+          return {
+            text: title.textContent ?? '',
+            cut: !shown || shown.scrollWidth > shown.clientWidth,
+          };
+        }),
+      );
+    // A title that is not drawn yet counts as cut, so this waits for the last one to be drawn.
+    await expect
+      .poll(async () => (await headings()).filter((h) => h.cut).map((h) => h.text), {
+        message: `headings cut off at ${width}px`,
+      })
+      .toEqual([]);
+    const drawn = (await headings()).map((h) => h.text);
+    expect(drawn).toHaveLength(26);
+    for (const heading of expected) expect(drawn).toContain(heading);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow, `horizontal overflow at ${width}px`).toBeLessThanOrEqual(0);
+  }
+
+  expect(external, 'requests that left the machine').toEqual([]);
+  expect(errors, 'console and page errors').toEqual([]);
 });
