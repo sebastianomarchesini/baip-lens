@@ -6,7 +6,7 @@ This page answers the questions a manager, a security officer, a legal or procur
 
 - **It reads, and nothing else.** Towards your Cloud Foundry API and its log cache it can send `GET` and no other method. The only `POST` to your systems is the sign-in to your own UAA, as `cf login` does.
 - **It needs the Space Auditor role**, which cannot change anything. Even a bug in BAIP Lens cannot write to your landscape with that role.
-- **It runs on your machine.** There is no server, no account and no telemetry. A Cloud Foundry scan talks to your CF API, your UAA and your log cache, and to nothing else; a project scan reads your files and asks two public services, `api.osv.dev` and the npm registry (`registry.npmjs.org`), about the public npm packages it finds (names and versions only, without credentials; `--no-dependency-check` turns that off).
+- **It runs on your machine.** There is no server, no account and no telemetry. A Cloud Foundry scan talks to your CF API, your UAA and your log cache, and to nothing else; a project scan reads your files and, from the next release on, asks two public services, `api.osv.dev` and the npm registry (`registry.npmjs.org`), about the public npm packages it finds (names and versions only, without credentials; `--no-dependency-check` turns that off). In 0.3.1 a project scan of a folder makes no request.
 - **Its output holds no secrets and no personal data**, and a test plants fake ones in the input to prove that none reaches a report.
 - **It is open source** (Apache-2.0), so every claim on this page can be checked. [Check it yourself](#check-it-yourself) shows how in about 30 minutes.
 
@@ -27,7 +27,7 @@ Yes, on exactly two paths, and never to your CF API:
 | Host | Method and path | Why |
 | --- | --- | --- |
 | Your UAA (login server) | `POST /oauth/token` | Signing in or refreshing the token. OAuth requires `POST` here, and `cf login` does the same. It returns a token and changes nothing in your landscape. |
-| `api.osv.dev` | `POST /v1/querybatch` | Known-vulnerability lookups for public package names and versions, with no credentials. `baip-lens project` uses it from the next release on, for the public npm packages of a project's lockfiles (`--no-dependency-check` turns it off); a Cloud Foundry scan does not call it, and **0.3.1 never calls it.** |
+| `api.osv.dev` | `POST /v1/querybatch` | Known-vulnerability lookups for public package names and versions, with no credentials and no query string. It is a query with a body and changes nothing on the other side, which is why it may be repeated after a failed try. `baip-lens project` uses it from the next release on, for the public npm packages of a project's lockfiles (`--no-dependency-check` turns it off); a Cloud Foundry scan does not call it, and **0.3.1 never calls it.** |
 
 `PUT`, `PATCH` and `DELETE` are not in the type at all, so the code cannot express them.
 
@@ -37,7 +37,7 @@ The first layer still holds: a Space Auditor user cannot change anything, whatev
 
 ### Does it put load on the platform or hit rate limits?
 
-Hardly. Without the traffic check, a scan of an org with fewer than 5000 apps needs about ten CF API requests, because every list is read with 5000 items per page (routes 50 spaces at a time). The traffic check of `APP_IDLE`, on by default, adds Log Cache reads for each started app with an HTTP route, two apps at a time: one read, or up to `--traffic-pages` (default 5) plus one. Log Cache checks each app with Cloud Controller under your user, so these reads also count against your CF API rate limit ([rules.md](rules.md#app_idle)); `--no-traffic-check` turns them off. BAIP Lens sends at most 5 requests at a time (`--concurrency`, 1 to 20), honors `Retry-After`, backs off on errors, and slows down on its own when the `X-RateLimit-*` headers say the budget is running low. SAP documents the CF API limit on BTP in the range of tens of thousands of requests per hour per user ([data-sources.md §1.4](data-sources.md)).
+Hardly. Without the traffic check, a scan of an org with fewer than 5000 apps needs about ten CF API requests, because every list is read with 5000 items per page (routes 50 spaces at a time). The traffic check of `APP_IDLE`, on by default, adds Log Cache reads for each started app with an HTTP route, two apps at a time: one read, or up to `--traffic-pages` (default 5) plus one. Log Cache checks each app with Cloud Controller under your user, so these reads also count against your CF API rate limit ([rules.md](rules.md#app_idle)); `--no-traffic-check` turns them off. BAIP Lens sends at most 5 requests at a time (`--concurrency`, 1 to 20), honors `Retry-After`, backs off on errors, and slows down on its own when the `X-RateLimit-*` headers say the budget is running low. The lookup of a project scan puts no load on your platform: it goes to OSV.dev and the npm registry, at most 8 requests at a time and one per package and advisory, and it gives a source up once the waits that source asks for add up to more than ten minutes. SAP documents the CF API limit on BTP in the range of tens of thousands of requests per hour per user ([data-sources.md §1.4](data-sources.md)).
 
 ### Does it install or create anything in our subaccount?
 
@@ -53,7 +53,7 @@ Its requests look like a person browsing the BTP cockpit: authenticated `GET` re
 
 Requests of a Cloud Foundry scan go to three places, all yours: your CF API (`GET`, with your token), your UAA (`POST /oauth/token`) and your log cache (`GET /api/v1/read/<app-guid>`, with your token, to see when each app with an HTTP route last served a request; its address comes from your CF API and `--no-traffic-check` turns it off). Nothing else. From the log cache BAIP Lens keeps only three values per app, never a log line (client addresses, paths and user agents are dropped as they are read).
 
-From the next release on, a project scan contacts `api.osv.dev` and `registry.npmjs.org`: it sends the names and versions of the packages that the project's npm lockfiles resolved from the public npm registry, and nothing else, to learn their known vulnerabilities from the first and which of them are deprecated from the second (the registry they were installed from). Packages from any other source are never sent, `--dependency-exclude` holds further packages back, and `--no-dependency-check` switches both lookups off ([security review](security-review.md), SEC-10). The allow-list also names `endoflife.date` and `ui5.sap.com` for the rules of later releases; nothing contacts them yet. They will receive public product names, such as `nodejs`, and never your token or the names of your orgs, spaces or apps. The full table is in [privacy.md](privacy.md#where-requests-go).
+From the next release on, a project scan contacts `api.osv.dev` and `registry.npmjs.org`: it sends the names and versions of the packages that the project's npm lockfiles resolved from the public npm registry, and nothing else, to learn their known vulnerabilities from the first and which of them are deprecated from the second (the registry they were installed from). Packages from any other source are never sent, `--dependency-exclude` holds further packages back, and `--no-dependency-check` switches both lookups off ([security review](security-review.md), SEC-10 and Part 4). The built command was run against both services on sample projects of public packages, with every request recorded ([data-sources.md §12.7](data-sources.md#127-tried-live-2026-12-02)); a deployed app's lookup on a real landscape was not part of that. The allow-list also names `endoflife.date` and `ui5.sap.com` for the rules of later releases; nothing contacts them yet. They will receive public product names, such as `nodejs`, and never your token or the names of your orgs, spaces or apps. The full table is in [privacy.md](privacy.md#where-requests-go).
 
 Downloading BAIP Lens with `npx` contacts the npm registry, like any npm package. If your company uses an internal registry mirror, install it from there.
 
@@ -131,7 +131,7 @@ Yes. All software can, whoever writes it, and a tool that claims otherwise is no
 
 The [security review](security-review.md#1-threat-model) considers four attackers: a developer in the scanned org who controls app names and content, someone on the network, a compromised dependency or package, and a reader of a shared report. The main defenses against them:
 
-- Names from Cloud Foundry are treated as untrusted and escaped in every output.
+- Names from Cloud Foundry are treated as untrusted and escaped in every output. So is what a project scan reads from outside: a lockfile is parsed within fixed limits, an answer of OSV.dev or the npm registry is bounded before it is parsed and reduced to a few fields, and the one free text kept of each (an advisory summary, a deprecation message) is cleaned, cut to 200 characters and shown as text only ([security review](security-review.md), Part 4).
 - TLS is always verified, and the token is bound to your hosts.
 - Dependencies are few, locked by the lockfile, and installed in CI with `--ignore-scripts`.
 - Reports carry no secrets.
@@ -181,7 +181,7 @@ No, and those certifications would not apply in the usual way. They certify an o
 
 Since 0.2.0, `baip-lens project --path <dir>` checks a local CAP or MTA project against thirteen configuration and model rules tagged with the OWASP Top 10 (2025) categories, without any login. From the next release on it also reads the project's npm lockfiles and looks their public packages up on `api.osv.dev` for known vulnerabilities and on `registry.npmjs.org` for deprecation, which are its only network requests ([rules.md](rules.md#project-rules), [privacy.md](privacy.md#project-scans)).
 
-The other rules and the `sbom` command are designed and documented in [rules.md](rules.md) and arrive in the next releases ([roadmap](roadmap.md)). Those rules cover end-of-life runtimes and stacks, outdated buildpacks, SAPUI5 maintenance, outdated `@sap/*` packages, known CVEs and plain-text secrets. Treat 0.3.1 as an inventory and a first health signal, not as a full security assessment.
+The other rules and the `sbom` command are designed and documented in [rules.md](rules.md) and arrive in the next releases ([roadmap](roadmap.md)). Those rules cover end-of-life runtimes and stacks, outdated buildpacks, SAPUI5 maintenance, outdated `@sap/*` packages, known CVEs in a Cloud Foundry scan and plain-text secrets. Treat 0.3.1 as an inventory and a first health signal, not as a full security assessment.
 
 ### How reliable are the results?
 
@@ -221,7 +221,7 @@ About 30 minutes for a technical reviewer:
 
 3. **Verify the package.** In an empty folder, run `npm install baip-lens@0.3.1 && npm audit signatures`. It should report verified registry signatures and attestations.
 4. **Use a minimal user.** Create a technical user with Space Auditor on a non-production space, and run the first scan with it.
-5. **Watch the traffic.** Run a scan through your company proxy, or through an inspecting proxy on your machine (set `HTTPS_PROXY`, `NODE_USE_ENV_PROXY=1`, and `NODE_EXTRA_CA_CERTS` pointing to the proxy's CA), and read its log. It should show only `GET` requests to your CF API host, `GET /api/v1/read/<app-guid>` requests to your log cache host (none with `--no-traffic-check`) and `POST /oauth/token` to your UAA or login host.
+5. **Watch the traffic.** Run a scan through your company proxy, or through an inspecting proxy on your machine (set `HTTPS_PROXY`, `NODE_USE_ENV_PROXY=1`, and `NODE_EXTRA_CA_CERTS` pointing to the proxy's CA), and read its log. It should show only `GET` requests to your CF API host, `GET /api/v1/read/<app-guid>` requests to your log cache host (none with `--no-traffic-check`) and `POST /oauth/token` to your UAA or login host. (For a project scan of the development version: `POST /v1/querybatch` and `GET /v1/vulns/<id>` to `api.osv.dev`, `GET /<package>/<version>` and `GET /<package>/latest` to `registry.npmjs.org`, and nothing with `--no-dependency-check`.)
 6. **Open the report offline.** Disconnect the network and open the HTML file. It works, and the browser's developer tools show no network request.
 
 ## Known limits today

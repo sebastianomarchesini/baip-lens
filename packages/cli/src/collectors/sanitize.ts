@@ -99,8 +99,11 @@ function head(text: string, length: number): string {
  * `password:`, `passcode:`, `client_secret:`, `access_token:` or
  * `refresh_token:`, and an e-mail address (in any script, also with a quoted
  * name) are replaced. Not recognised: a key that stands in the text with
- * nothing that names it, a value after a colon for any other name, and the
- * query of an address written without a scheme.
+ * nothing that names it, a value after a colon for any other name, the
+ * query of an address written without a scheme, and an e-mail address whose
+ * domain has no dot (`name@localhost`). In text written without blanks the
+ * words glued to an e-mail address are taken out with it. Only the start of
+ * a long text is looked at: ten times what is kept.
  * The schema of the field the text is stored in bounds it again.
  *
  * The line that is returned is a string of its own. A part of a string

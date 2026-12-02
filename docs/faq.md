@@ -8,7 +8,7 @@ BAIP Lens only reads. The HTTP client can send `GET` requests to the Cloud Found
 
 ### Will SAP know I ran it?
 
-Cloud Foundry logs API calls like any platform does, and your `GET` requests look like someone browsing the cockpit. BAIP Lens sends no telemetry to anyone, including its author. The only thing that leaves your machine besides calls to your own landscape are lookups of public version information (end-of-life dates, known vulnerabilities, the SAPUI5 version list), and those requests carry no data about your landscape apart from, for vulnerability lookups, the names and versions of open-source packages in your own software bill of materials.
+Cloud Foundry logs API calls like any platform does, and your `GET` requests look like someone browsing the cockpit. BAIP Lens sends no telemetry to anyone, including its author. A Cloud Foundry scan talks to your own landscape and to nobody else. A project scan (`baip-lens project`, from the next release on) also asks two public services about open-source packages: OSV.dev for known vulnerabilities and the npm registry for deprecated versions. Those requests carry the names and versions of the public npm packages in your lockfiles and nothing else: no name of a private package, of the project, the app, the space or the org, and no credential. Lookups of end-of-life dates and of the SAPUI5 version list are planned for later rules and are not made yet.
 
 ### Does it change anything?
 
@@ -20,11 +20,11 @@ Because the Cloud Foundry API only answers people with a role. BAIP Lens uses yo
 
 ### What leaves my machine?
 
-A Cloud Foundry scan sends requests to your CF API, its login server and its log cache only (the log cache to see when each app last served a request; `--no-traffic-check` leaves it out). From the next release on, a project scan (`baip-lens project`) also sends the names and versions of the public npm packages in your lockfiles to `api.osv.dev`, to learn their known vulnerabilities, and to `registry.npmjs.org`, the registry they were installed from, to learn which of them are deprecated; `--no-dependency-check` turns both off. The rules of later releases add public version lookups at `endoflife.date` and `ui5.sap.com`; those hosts are already in the allow-list but are not contacted yet. The full list, with what is sent to each, is in [privacy.md](privacy.md). The HTML report itself carries a Content Security Policy with `connect-src 'none'`, so even the browser refuses to let it connect anywhere.
+A Cloud Foundry scan sends requests to your CF API, its login server and its log cache only (the log cache to see when each app last served a request; `--no-traffic-check` leaves it out). From the next release on, a project scan (`baip-lens project`) also sends the names and versions of the public npm packages in your lockfiles to `api.osv.dev`, to learn their known vulnerabilities, and to `registry.npmjs.org`, the registry they were installed from, to learn which of them are deprecated; it says so before the first request, `--no-dependency-check` turns both off, and `--dependency-exclude` holds single packages or scopes back. A package from any other source (a company registry, git, a local folder) is counted and never named or sent. The rules of later releases add public version lookups at `endoflife.date` and `ui5.sap.com`; those hosts are already in the allow-list but are not contacted yet. The full list, with what is sent to each, is in [privacy.md](privacy.md). The HTML report itself carries a Content Security Policy with `connect-src 'none'`, so even the browser refuses to let it connect anywhere.
 
 ### It says my role is insufficient. What now?
 
-You can see the org but not the spaces, or a check was skipped. Ask your administrator for **Space Auditor** on the spaces you want to scan; [permissions.md](permissions.md#asking-for-the-role) has the text to send. Skipped checks are listed in the report so that "nothing found" is never mistaken for "nothing checked".
+You can see the org but not the spaces, or a check was skipped. Ask your administrator for **Space Auditor** on the spaces you want to scan; [permissions.md](permissions.md#asking-for-the-role) has the text to send. Skipped checks are listed in the HTML, JSON and SARIF reports (the CSV files list findings and apps only) so that "nothing found" is not mistaken for "nothing checked".
 
 ### Can I share the report?
 
@@ -36,7 +36,7 @@ No. BAIP Lens is an independent open-source project (Apache-2.0). It is not affi
 
 ### I am a developer. Do I have to use the wizard?
 
-No. `baip-lens scan --api <url> --org <name>` does the same without questions, reads your cf CLI session or `BAIP_LENS_ACCESS_TOKEN`, and has `--fail-on` for CI. `baip-lens project --path <dir>` checks a local CAP or MTA project folder without any login or network access. See the [README](../README.md#commands).
+No. `baip-lens scan --api <url> --org <name>` does the same without questions, reads your cf CLI session or `BAIP_LENS_ACCESS_TOKEN`, and has `--fail-on` for CI. `baip-lens project --path <dir>` checks a local CAP or MTA project folder without any login. In 0.3.1 it makes no request at all; from the next release on it looks the public npm packages of the project's lockfiles up on OSV.dev and the npm registry, unless you pass `--no-dependency-check`. See the [README](../README.md#commands).
 
 ### What does it cost?
 

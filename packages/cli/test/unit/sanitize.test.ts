@@ -93,6 +93,16 @@ describe('cleanExternalText', () => {
     expect(cleanExternalText(text)).toBe('Moved. Ask [e-mail] now');
   });
 
+  it('has the limits the documentation names: glued words go with an address, a host without a dot is none', () => {
+    // In text written without blanks nothing sets an address off from the words around it:
+    // they are taken out with it, and nothing of the address stays behind.
+    expect(cleanExternalText('请联系support-poison@example.com获取帮助')).toBe('[e-mail]');
+    // A name at a host without a dot is not taken for an address, and stays as it is.
+    expect(cleanExternalText('Moved. Ask poison@localhost now')).toBe(
+      'Moved. Ask poison@localhost now',
+    );
+  });
+
   it('takes a package with its version, or words in quotes, for no address', () => {
     for (const sentence of [
       'Use baip-fixture-merge@5.2.0 or @baip-fixture/odata@4.0.2 or baip-fixture-mkdir@latest',

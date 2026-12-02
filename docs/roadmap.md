@@ -35,6 +35,12 @@ Released as 0.3.0 on 2026-11-17 (see the [changelog](../CHANGELOG.md)):
 - [x] `APP_IDLE`: started with no route, no request in the router logs that Log Cache holds, or stopped for more than 90 days; history across scans with `scan --previous`
 - [x] Guided mode asks for the region as text, and `baip-lens regions` lists the regions
 
+Built on `main` and not released yet (see "Unreleased" in the [changelog](../CHANGELOG.md)):
+
+- [x] `baip-lens project --cf`: the project rules on a deployed app, or on every app of a deployed MTA project, read over SSH with read-only SFTP (needs Space Developer)
+- [x] Dependency rules for `baip-lens project`, from the npm lockfiles of a folder or of a deployed app: `DEP_KNOWN_CVE` (known vulnerabilities, looked up on OSV.dev), `DEP_DEPRECATED` (deprecated versions, looked up on the npm registry), `DEP_LOCKFILE_MISSING` and `DEP_NOT_CHECKED`. Only packages a lockfile resolved from the public npm registry are looked up; `--no-dependency-check` and `--dependency-exclude` steer it ([rules.md](rules.md#dependency-rules))
+- [ ] Still open for the dependency rules: a first run on a deployed app of a real landscape and on a project of thousands of packages ([data-sources.md §12.8](data-sources.md#128-not-verified-on-a-real-landscape)); packages pinned by the `npm-shrinkwrap.json` of a public dependency, which are counted today and not looked up (a decision of the maintainer, because it changes what leaves the machine); yarn and pnpm lockfiles; a named company mirror of the public registry; the checks of a run in the two CSV files
+
 ## v0.1.1
 
 Small items left open by the [pre-release audit](audits/2026-10-11-release-0.1.0-audit.md), all low severity; each is a self-contained change with a test:
