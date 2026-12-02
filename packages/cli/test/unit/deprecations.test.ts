@@ -638,6 +638,12 @@ describe('collectDeprecations', () => {
     it.each([
       ['a 500', 500, 'registry.npmjs.org answered HTTP 500', 3],
       ['a 429', 429, 'registry.npmjs.org answered HTTP 429', 3],
+      [
+        'a 522 of the network in front of the registry',
+        522,
+        'registry.npmjs.org answered HTTP 522',
+        3,
+      ],
       ['a 403', 403, 'registry.npmjs.org answered HTTP 403', 1],
       ['a 401', 401, 'registry.npmjs.org answered HTTP 401', 1],
       ['a redirect', 302, 'registry.npmjs.org answered HTTP 302', 1],
@@ -646,6 +652,37 @@ describe('collectDeprecations', () => {
       expect(await skip(collect(fake, [MERGE]))).toEqual(['error', reason]);
       expect(fake.calls).toHaveLength(calls);
     });
+
+    // One request per package, all or nothing: an error that passes must not void the lookup.
+    it.each([520, 522, 524, 501])(
+      'reads on when a %i about a version and about a latest version passes',
+      async (status) => {
+        const fake = scriptRegistry(
+          new FakeFetch()
+            .on(
+              'GET',
+              `${REGISTRY_HOST}/baip-fixture-merge/4.17.20`,
+              new Response('gateway', { status }),
+              1,
+            )
+            .on(
+              'GET',
+              `${REGISTRY_HOST}/@baip-fixture%2fodata/latest`,
+              new Response('gateway', { status }),
+              2,
+            ),
+          SAMPLE,
+        );
+        expect(await collect(fake, [MERGE, ODATA, OLD_MERGE])).toEqual({
+          deprecations: SAMPLE_ROWS,
+          unknown: 0,
+        });
+        expect(
+          askedVersions(fake).filter((item) => item === 'baip-fixture-merge@4.17.20'),
+        ).toHaveLength(2);
+        expect(askedLatest(fake).filter((name) => name === ODATA.name)).toHaveLength(3);
+      },
+    );
 
     it('records an error about the latest version the same way, and keeps nothing of the versions', async () => {
       const fake = registryFetch({

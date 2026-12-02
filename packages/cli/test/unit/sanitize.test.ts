@@ -76,6 +76,33 @@ describe('cleanExternalText', () => {
     expect(cleanExternalText('a@b.co@c.example.com')).not.toMatch(/b\.co|c\.example/);
   });
 
+  it.each([
+    ['a name with letters outside ASCII', 'Moved. Ask jürgen.poison@example.com now'],
+    [
+      'a name whose umlauts are written as combining marks',
+      'Moved. Ask ju\u0308rgen.po\u0308ison@example.com now',
+    ],
+    ['a domain with letters outside ASCII', 'Moved. Ask poison@bücher-poison.example now'],
+    ['an address in another script', 'Moved. Ask иван@пример.рф now'],
+    ['a quoted name with a blank in it', 'Moved. Ask "Erika Poison"@example.com now'],
+    ['the wide form of the at sign', 'Moved. Ask poison\uff20example.com now'],
+    ['the small form of the at sign', 'Moved. Ask poison\ufe6bexample.com now'],
+    ['a domain in its ASCII spelling', 'Moved. Ask poison@xn--bcher-poison-9db.example now'],
+  ])('replaces an e-mail address as a whole: %s', (_name, text) => {
+    // Nothing of the address stays behind: not half of the name, not the domain.
+    expect(cleanExternalText(text)).toBe('Moved. Ask [e-mail] now');
+  });
+
+  it('takes a package with its version, or words in quotes, for no address', () => {
+    for (const sentence of [
+      'Use baip-fixture-merge@5.2.0 or @baip-fixture/odata@4.0.2 or baip-fixture-mkdir@latest',
+      'Renamed to "baip fixture" and "moved" to deprecations.example.org',
+      'Verwende naïve.café stattdessen, Version 2.0 genügt',
+    ]) {
+      expect(cleanExternalText(sentence)).toBe(sentence);
+    }
+  });
+
   it('removes the credentials of a URL and keeps the address', () => {
     expect(
       cleanExternalText('Fixed in https://ci:POISON_token@git.example.com/acme/lib.git today'),
@@ -248,6 +275,14 @@ describe('cleanExternalText', () => {
     ['2,000 characters of comparisons with such a name', 'token=='.repeat(285)],
     ['2,000 characters of one address with a query', `a://${'a?'.repeat(998)}`],
     ['a megabyte of half characters', '\ud83d'.repeat(1024 * 1024)],
+    // What the pattern for an address reads beyond ASCII: letters, combining marks, quotes, wide signs.
+    ['2,000 letters outside ASCII without a blank', 'ü'.repeat(2_000)],
+    ['2,000 characters of letters with combining marks', 'u\u0308'.repeat(1_000)],
+    ['2,000 characters of dotted letters outside ASCII', 'ü.'.repeat(1_000)],
+    ['2,000 characters of one address whose domain never ends', `ü@${'ü.'.repeat(999)}`],
+    ['2,000 double quotes', '"'.repeat(2_000)],
+    ['2,000 characters of quoted names that are no address', `"${'ü'.repeat(64)}"`.repeat(30)],
+    ['2,000 wide at signs', '\uff20'.repeat(2_000)],
   ])('stays fast on %s', (_name, text) => {
     const start = performance.now();
     const cleaned = cleanExternalText(text);

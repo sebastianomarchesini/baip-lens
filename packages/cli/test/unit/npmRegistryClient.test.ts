@@ -298,6 +298,65 @@ describe('NpmRegistryClient.version', () => {
     expect(recovering.calls).toHaveLength(3);
   });
 
+  // The registry is served through a content delivery network: its passing
+  // errors (520 to 524) are no status the HTTP client repeats on its own.
+  it.each([501, 505, 507, 520, 521, 522, 523, 524, 530, 599])(
+    'asks again after any 5xx: a %i once, then the answer',
+    async (status) => {
+      const version = new FakeFetch()
+        .on('GET', at(`/${MERGE}/4.17.20`), new Response('gateway', { status }), 1)
+        .on('GET', at(`/${MERGE}/4.17.20`), jsonResponse(registryDocument(MERGE, '4.17.20')));
+      expect(await client(version).version(MERGE, '4.17.20')).toEqual({
+        version: '4.17.20',
+        deprecated: null,
+      });
+      expect(version.calls).toHaveLength(2);
+      const latest = new FakeFetch()
+        .on('GET', at('/@baip-fixture%2fodata/latest'), new Response('gateway', { status }), 1)
+        .on(
+          'GET',
+          at('/@baip-fixture%2fodata/latest'),
+          jsonResponse(registryDocument(ODATA, '4.0.2')),
+        );
+      expect(await client(latest).latest(ODATA)).toEqual({ version: '4.0.2', deprecated: null });
+      expect(latest.calls).toHaveLength(2);
+    },
+  );
+
+  it.each([501, 522, 599])(
+    'reports a %i that does not pass by its status, after three tries',
+    async (status) => {
+      const fake = new FakeFetch().on(
+        'GET',
+        at(`/${MERGE}/4.17.20`),
+        new Response('gateway', { status }),
+      );
+      expect(await failure(client(fake).version(MERGE, '4.17.20'))).toEqual([
+        'status',
+        status,
+        `registry.npmjs.org answered HTTP ${status}`,
+      ]);
+      expect(fake.calls).toHaveLength(3);
+    },
+  );
+
+  it.each([302, 400, 401, 403, 410, 499])(
+    'takes a %i as final: it is asked for once',
+    async (status) => {
+      const fake = new FakeFetch().on(
+        'GET',
+        at(`/${MERGE}/4.17.20`),
+        new Response('no', { status }),
+      );
+      expect(await failure(client(fake).version(MERGE, '4.17.20'))).toEqual([
+        'status',
+        status,
+        `registry.npmjs.org answered HTTP ${status}`,
+      ]);
+      expect(fake.calls).toHaveLength(1);
+    },
+  );
+
   it('waits as long as a 429 asks it to before it asks again', async () => {
     const sleeps: number[] = [];
     const fake = new FakeFetch()
@@ -398,10 +457,16 @@ describe('NpmRegistryClient.version', () => {
       'https://registry.npmjs.org/baip-fixture-merge/latest',
     ]);
     for (const request of seen) {
-      // Nothing but the address and the size limit: no header, no time of its own, and nothing
-      // turns the repeats off. A method or a body the client has no way to name.
-      expect(Object.keys(request).sort()).toEqual(['maxBytes', 'url']);
+      // Nothing but the address, the size limit and the answers to ask again after: no header,
+      // no time of its own, and nothing turns the repeats off. A method or a body the client
+      // has no way to name.
+      expect(Object.keys(request).sort()).toEqual(['maxBytes', 'retryOn', 'url']);
       expect(request.maxBytes).toBe(MIB);
+      // A 429 and every 5xx, and no other status.
+      expect([...(request.retryOn ?? [])].sort((a, b) => a - b)).toEqual([
+        429,
+        ...Array.from({ length: 100 }, (_, index) => 500 + index),
+      ]);
     }
   });
 

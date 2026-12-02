@@ -12,7 +12,7 @@ export interface HttpRequest {
   timeoutMs?: number;
   /** Maximum response size; the body is streamed and cut off above it. */
   maxBytes?: number;
-  /** Retry on network errors, 429 and 5xx (default true). */
+  /** Retry on network errors and on the statuses of `retryOn` (default true). */
   retry?: boolean;
   /**
    * The statuses worth retrying for this request (default: 429, 500, 502,

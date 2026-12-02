@@ -219,7 +219,7 @@ And when the rule does **not** produce a finding:
 
 **`@sap/cds`, `@sap/approuter`, `@sap/xssec` or `@sap/xsenv` is behind the current major version.**
 
-- **Data:** versions from the SBOM, compared with `dist-tags.latest` from the npm registry. Only these four packages are queried.
+- **Data (planned, not built):** versions from the SBOM, compared with the current version of the package on the npm registry. As first planned (decision D1) that was `dist-tags.latest` of the package document, for these four packages only; the allow-list no longer admits a package document (D10 replaced D1), so the current version would be read from `GET /<package>/latest`, the request [`DEP_DEPRECATED`](#dep_deprecated) already makes ([data-sources.md §4 and §7](data-sources.md#4-consequences-for-the-v01-rules)).
 - **Severity:**
   - `medium`: one major version behind.
   - `high`: two or more behind.

@@ -47,7 +47,11 @@ export interface DependencyLookupOptions {
 
 /** Requests in flight at the same time. Neither source states a rate limit; this keeps the load modest. */
 const CONCURRENCY = 8;
-/** A request is tried again at most twice, after a network error, a 429 or a 5xx answer. */
+/**
+ * A request is tried again at most twice: after a network error, or after an
+ * answer its client repeats (api.osv.dev: 429, 500, 502, 503 or 504, the
+ * default of the HTTP client; registry.npmjs.org: a 429 or any 5xx).
+ */
 const MAX_RETRIES = 2;
 /** For one advisory or one version of a package; a batch query has its own, longer time (`osvClient.ts`). */
 const TIMEOUT_MS = 20_000;

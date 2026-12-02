@@ -60,8 +60,15 @@ const URL_QUERY = /([a-z][a-z0-9+.-]*:\/\/[^\s?#]*)[?#]\S*/gi;
  */
 const NAMED_SECRET =
   /([a-z0-9_-]*(?:token|secret|api[_-]?key|passwd|password|passcode))(\s*=(?![=>])\s*["']?)[^\s"'&,;)}]+/gi;
-/** An address, with any further `@domain` glued to it. */
-const EMAIL = /[\w.+-]+(?:@(?:[a-z0-9-]+\.)+[a-z]{2,})+/gi;
+/**
+ * An address, with any further `@domain` glued to it. The name before the
+ * `@` and the domain may be written in any script (letters, their combining
+ * marks and digits), the name may stand in double quotes, and the sign may be
+ * its wide or its small form: the text is anybody's, and half a name must not
+ * stay behind because it has an umlaut in it.
+ */
+const EMAIL =
+  /(?:"[^"]{1,64}"|[\p{L}\p{M}\p{N}_.+-]+)(?:[@\uff20\ufe6b](?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}]{2,})+/gu;
 /** Two base64url segments after the JSON header `{"`: a token, also when its signature was cut off. */
 const TOKEN = /eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g;
 /** `bearer <token>` and `basic <base64>`, also glued to the word before. */
@@ -90,9 +97,10 @@ function head(text: string, length: number): string {
  * name that is or ends in token, secret, api_key, apikey, passwd, password or
  * passcode (`api_key=…`, `authToken=…`, `DB_PASSWORD=…`), the value after
  * `password:`, `passcode:`, `client_secret:`, `access_token:` or
- * `refresh_token:`, and an e-mail address are replaced. Not recognised: a key
- * that stands in the text with nothing that names it, a value after a colon
- * for any other name, and the query of an address written without a scheme.
+ * `refresh_token:`, and an e-mail address (in any script, also with a quoted
+ * name) are replaced. Not recognised: a key that stands in the text with
+ * nothing that names it, a value after a colon for any other name, and the
+ * query of an address written without a scheme.
  * The schema of the field the text is stored in bounds it again.
  *
  * The line that is returned is a string of its own. A part of a string
