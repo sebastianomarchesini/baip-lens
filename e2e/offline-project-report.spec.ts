@@ -121,7 +121,7 @@ function scriptSafe(data: unknown): string {
 /*
  * The heading of a package finding begins with "<package>@<version>". A lockfile can hold
  * a name of 214 characters and a version of 64, and a name without a hyphen is one word to
- * a browser: it has to wrap inside the word, or the title cuts it off and the version with it.
+ * a browser: it has to break inside the word, or the title cuts it off and the version with it.
  */
 test('a long package name wraps in the heading of its finding and is not cut off', async ({
   page,
@@ -138,7 +138,9 @@ test('a long package name wraps in the heading of its finding and is not cut off
     ['fixture_package_name_with_underscores_only_here', '10.11.12'],
     ['@fixture_scope/fixture.package.name.with.dots.only', '2.0.0-beta.1'],
     ['fixturepackagenamewithoutanyseparatoratall', '1.0.0'],
-    ['f'.repeat(214), `1.0.0-${'b'.repeat(58)}`],
+    // The longest name and version a lockfile entry may have, in a wide letter: one word
+    // that no line holds, at the desktop width either.
+    ['w'.repeat(214), `1.0.0-${'b'.repeat(58)}`],
   ];
   const ofPackages = data.findings.filter(
     (finding) => finding.id === 'DEP_KNOWN_CVE' || finding.id === 'DEP_DEPRECATED',
@@ -151,6 +153,7 @@ test('a long package name wraps in the heading of its finding and is not cut off
     finding.evidence.subject = `${name}@${version}`;
     return `${name}@${version}: ${finding.title}`;
   });
+  const longest = expected[expected.length - 1];
   const file = testInfo.outputPath('long-package-names.html');
   await writeFile(
     file,
@@ -163,27 +166,46 @@ test('a long package name wraps in the heading of its finding and is not cut off
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`${pathToFileURL(file).href}#/findings`);
     await expect(page.getByRole('article')).toHaveCount(26);
-    await page.waitForTimeout(300);
     const headings = () =>
       page.evaluate(() =>
         [...document.querySelectorAll('.finding-header ui5-title')].map((title) => {
-          // What the title draws its text in; when it is wider than the room it has, the rest is cut off.
+          // What the title draws its text in. The text is cut off when that element has no
+          // box or is smaller than its text, when the title is smaller than what it holds,
+          // and when the title reaches past its finding, where the list item clips.
           const shown = title.shadowRoot?.querySelector('h1, h2, h3, h4, h5, h6');
-          return {
-            text: title.textContent ?? '',
-            cut: !shown || shown.scrollWidth > shown.clientWidth,
-          };
+          const finding = title.closest('article');
+          const cut =
+            !shown ||
+            !finding ||
+            shown.clientWidth === 0 ||
+            shown.scrollWidth > shown.clientWidth ||
+            shown.scrollHeight > shown.clientHeight ||
+            title.scrollHeight > title.clientHeight ||
+            title.getBoundingClientRect().right > finding.getBoundingClientRect().right + 0.5;
+          const text = document.createRange();
+          text.selectNodeContents(title);
+          const lines = new Set([...text.getClientRects()].map((line) => Math.round(line.top)));
+          return { text: title.textContent ?? '', cut, lines: lines.size };
         }),
       );
-    // A title that is not drawn yet counts as cut, so this waits for the last one to be drawn.
+    // One reading for both numbers. A heading that is not drawn yet has no box and counts
+    // as cut, so this waits until the last of the 26 is drawn.
     await expect
-      .poll(async () => (await headings()).filter((h) => h.cut).map((h) => h.text), {
-        message: `headings cut off at ${width}px`,
-      })
-      .toEqual([]);
-    const drawn = (await headings()).map((h) => h.text);
-    expect(drawn).toHaveLength(26);
-    for (const heading of expected) expect(drawn).toContain(heading);
+      .poll(
+        async () => {
+          const all = await headings();
+          return { headings: all.length, cut: all.filter((h) => h.cut).map((h) => h.text) };
+        },
+        { message: `headings cut off at ${width}px` },
+      )
+      .toEqual({ headings: 26, cut: [] });
+    const drawn = await headings();
+    for (const heading of expected) expect(drawn.map((h) => h.text)).toContain(heading);
+    // The longest name is wider than a line at either width: it stands on more than one.
+    expect(
+      drawn.find((h) => h.text === longest)?.lines,
+      `lines of the longest heading at ${width}px`,
+    ).toBeGreaterThan(1);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
